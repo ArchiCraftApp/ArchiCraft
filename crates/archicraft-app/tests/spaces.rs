@@ -147,7 +147,7 @@ fn clicking_the_stamp_selects_the_space() {
     }
     harness.run_steps(2);
     let ws = harness.state_mut().workspace();
-    assert_eq!(ws.selection.iter().copied().collect::<Vec<_>>(), [space]);
+    assert_eq!(ws.selection.elements(), [space]);
 }
 
 /// SPC-001, UI-003: a selected space has no material, so neither the

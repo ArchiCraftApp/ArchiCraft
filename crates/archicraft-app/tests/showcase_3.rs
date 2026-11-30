@@ -29,7 +29,7 @@ use archicraft_app::persistence::DataDirs;
 use archicraft_app::persistence::prefs::Preferences;
 use archicraft_app::tools::{ColumnMode, ToolKind, WallMode};
 use archicraft_app::views::transfer::TransferMode;
-use archicraft_app::views::view3d::pick;
+use archicraft_app::views::view3d::pick_in;
 use archicraft_app::workspace::{Pane, Request};
 use archicraft_app::{ArchiCraftApp, tr};
 use archicraft_geometry::geo::{Area, BoundingRect};
@@ -273,7 +273,7 @@ fn step_2_views(harness: &mut App, [single, rotated]: [ElementId; 2]) {
     // The 3D view shows the one-click column too.
     open_3d_at(harness, single);
     click(harness, on_rotated);
-    let selection: Vec<ElementId> = harness.state_mut().workspace().selection.iter().copied().collect();
+    let selection: Vec<ElementId> = harness.state_mut().workspace().selection.elements();
     assert_eq!(selection, [rotated], "a click in the 3D view selects the column");
 
     open_strip_overflow(harness);
@@ -332,7 +332,7 @@ fn open_3d_at(harness: &mut App, element: ElementId) -> Pos2 {
         for ix in 1..80 {
             let p = rect.min + egui::vec2(rect.width() * ix as f32 / 80.0, rect.height() * iy as f32 / 80.0);
             let (origin, dir) = state.camera.ray(rect, p);
-            if pick(&ws.doc.project, &geometry, origin, dir).is_some_and(|(id, _)| id == element) {
+            if pick_in(ws, view, &geometry, origin, dir).is_some_and(|(id, _)| id == element) {
                 return p;
             }
         }
@@ -383,7 +383,7 @@ fn step_3_transfer(harness: &mut App) -> [ElementId; 4] {
     let on = |harness: &mut App, i: usize| plan_point(harness, DVec2::new(2.0, WALL_Y[i]));
     let at = on(harness, 0);
     click(harness, at);
-    let selection: Vec<ElementId> = harness.state_mut().workspace().selection.iter().copied().collect();
+    let selection: Vec<ElementId> = harness.state_mut().workspace().selection.elements();
     assert_eq!(selection, [walls[0]]);
     let typed = shown_length(harness, 0.3);
     open_strip_overflow(harness);

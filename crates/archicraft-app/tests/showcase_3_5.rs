@@ -406,7 +406,7 @@ fn select_w001(h: &mut App) -> ElementId {
     let body = (end - start).perp().normalize() * wall_thickness / 2.0;
     let at = plan_point(h, (start + end) / 2.0 + body);
     click(h, at);
-    let selection: Vec<ElementId> = h.state_mut().workspace().selection.iter().copied().collect();
+    let selection: Vec<ElementId> = h.state_mut().workspace().selection.elements();
     assert_eq!(selection, [wall], "a click selects W-001");
     wall
 }

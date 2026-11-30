@@ -14,7 +14,7 @@ use archicraft_app::ArchiCraftApp;
 use archicraft_app::commands::{Origin, Target, view_keys};
 use archicraft_app::tools::ToolKind;
 use archicraft_app::views::transfer::TransferMode;
-use archicraft_app::views::view3d::pick;
+use archicraft_app::views::view3d::pick_in;
 use archicraft_app::workspace::{Pane, Request, SceneKey};
 use archicraft_model::glam::DVec2;
 use archicraft_model::{Command, Element, ElementId, IfcClass, KindTag, LayerId, MaterialId};
@@ -339,7 +339,7 @@ fn a_latched_mode_works_without_modifiers_until_esc() {
     select_tool(&mut harness, ToolKind::Select);
     let on_other = plan_point(&mut harness, DVec2::new(2.0, 3.0));
     click_with(&mut harness, on_other, Modifiers::NONE);
-    assert!(harness.state_mut().workspace().selection.contains(&ids[1]));
+    assert!(harness.state_mut().workspace().selection.contains_element(ids[1]));
 }
 
 /// Opens the first 3D view and returns a screen point of it whose ray hits
@@ -358,7 +358,7 @@ fn open_3d_at(harness: &mut App, element: ElementId) -> egui::Pos2 {
         for ix in 1..60 {
             let p = rect.min + egui::vec2(rect.width() * ix as f32 / 60.0, rect.height() * iy as f32 / 60.0);
             let (origin, dir) = state.camera.ray(rect, p);
-            if pick(&ws.doc.project, &geometry, origin, dir).is_some_and(|(id, _)| id == element) {
+            if pick_in(ws, view, &geometry, origin, dir).is_some_and(|(id, _)| id == element) {
                 return p;
             }
         }

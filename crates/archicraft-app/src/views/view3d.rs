@@ -3,7 +3,7 @@
 use archicraft_geometry::ModelGeometry;
 use archicraft_model::glam::DVec3;
 use archicraft_model::project::{Projection, View3d};
-use archicraft_model::{ElementId, Project, ViewId};
+use archicraft_model::{Element, ElementId, Project, ViewId};
 use eframe::egui_wgpu;
 use egui::{Align2, Color32, CursorIcon, Event, FontId, PointerButton, Pos2, Rect, Sense, Ui};
 
@@ -113,20 +113,27 @@ pub fn model_bounds(project: &Project, geometry: &ModelGeometry, ids: Option<&[E
         .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
 }
 
-/// The nearest visible element under a pick ray and the hit point. Elements
-/// of kinds without a body are never picked in 3D (ANN-002). Construction
+/// The nearest element `selectable` accepts under a pick ray and the hit
+/// point; the others let the ray pass (SEL-007). Elements of kinds without a
+/// body are never picked in 3D (ANN-002). Construction
 /// elements win over the translucent spaces that fill their rooms (SPC-001,
 /// SEL-001): a space's body reaches up to the next storey and its boundary
 /// lies on the walls' faces, so a ray into a room passes through it to the
 /// floor or a wall, and that element is picked. A space is picked only by a
 /// ray that hits no construction element.
-pub fn pick(project: &Project, geometry: &ModelGeometry, origin: DVec3, dir: DVec3) -> Option<(ElementId, DVec3)> {
+pub fn pick(
+    project: &Project,
+    geometry: &ModelGeometry,
+    origin: DVec3,
+    dir: DVec3,
+    selectable: impl Fn(&Element) -> bool,
+) -> Option<(ElementId, DVec3)> {
     // The nearest construction hit and the nearest other hit.
     let mut best: [Option<(f64, ElementId)>; 2] = [None, None];
     for element in project
         .elements
         .values()
-        .filter(|e| e.kind.descriptor().has_body && project.is_visible(e))
+        .filter(|e| e.kind.descriptor().has_body && selectable(e))
     {
         let (Some(storey), Some(g)) = (project.storeys.get(element.storey), geometry.get(element.id)) else {
             continue;
@@ -143,6 +150,20 @@ pub fn pick(project: &Project, geometry: &ModelGeometry, origin: DVec3, dir: DVe
     }
     let [construction, other] = best;
     construction.or(other).map(|(t, id)| (id, origin + dir * t))
+}
+
+/// What a click or hover in the 3D view `view` picks under a ray: the
+/// nearest element the view lets select ([`Workspace::is_selectable`],
+/// SEL-007) and the hit point.
+pub fn pick_in(
+    ws: &Workspace,
+    view: ViewId,
+    geometry: &ModelGeometry,
+    origin: DVec3,
+    dir: DVec3,
+) -> Option<(ElementId, DVec3)> {
+    let pane = Pane::View3d(view);
+    pick(&ws.doc.project, geometry, origin, dir, |e| ws.is_selectable(e, pane))
 }
 
 fn background(dark: bool) -> [f32; 4] {
@@ -227,7 +248,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, view: ViewId, render_state: Option<&e
     // (ELM-003); an Alt-drag still orbits.
     let hit_at = |state: &View3dState, ws: &Workspace, p: Pos2| {
         let (origin, dir) = state.camera.ray(rect, p);
-        pick(&ws.doc.project, &geometry, origin, dir)
+        pick_in(ws, view, &geometry, origin, dir)
     };
     let held = ui.input(|i| modifiers(i.modifiers));
     // Contour detection's edge-only Alt-click exists only in the plan, so
@@ -248,7 +269,9 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, view: ViewId, render_state: Option<&e
         None => {}
     }
     // Esc ends a latched transfer mode here too, as in the plan (ELM-003);
-    // invoked another way, its command waits for the active view.
+    // with nothing else to cancel it clears the selection, the workspace
+    // rung of the Esc ladder (SEL-002, INP-003). Invoked another way, its
+    // command waits for the active view.
     if ws.active_pane == Some(pane) && !ui.ctx().text_edit_focused() {
         let pressed = ui.input(|i| {
             i.events.iter().any(|event| match event {
@@ -265,8 +288,8 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, view: ViewId, render_state: Option<&e
             })
         });
         let invoked = ws.view_commands.contains(&view_keys::CANCEL_STEP);
-        if pressed || invoked {
-            ws.transfer.cancel();
+        if (pressed || invoked) && !ws.transfer.cancel() {
+            ws.clear_selection();
         }
     }
     if response.clicked_by(PointerButton::Primary)
@@ -280,7 +303,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, view: ViewId, render_state: Option<&e
             Some(mode) => transfer::click(ws, mode, hit),
             // A grouped element selects its group; Shift toggles it whole
             // (ELM-015).
-            None => ws.click_select(hit, held.shift),
+            None => ws.click_select(pane, hit, held.shift),
         }
     }
     if response.double_clicked_by(PointerButton::Primary)
@@ -300,8 +323,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, view: ViewId, render_state: Option<&e
             let key = SceneKey::of(ws);
             let renderer = ws.renderer.get_or_insert_with(|| Renderer3d::new(rs));
             if ws.scene.as_ref().is_none_or(|(k, _)| *k != key) {
-                let selection = ws.selection.clone();
-                let data = build_scene(&ws.doc.project, &geometry, &selection, key.hover);
+                let data = build_scene(&ws.doc.project, &geometry, &key.selection, key.hover);
                 ws.scene = Some((key, renderer.upload_scene(&data)));
             }
             if let Some((_, scene)) = &ws.scene {
@@ -430,6 +452,7 @@ mod tests {
                 &geometry,
                 DVec3::new(-10.0, 1.5, elevation + height),
                 DVec3::X,
+                |e| project.is_visible(e),
             )
         };
 
@@ -465,7 +488,10 @@ mod tests {
         let mut geometry = ModelGeometry::evaluate(&project);
         assert!(geometry.problems.is_empty(), "{:?}", geometry.problems);
         let ray = |project: &Project, geometry: &ModelGeometry| {
-            pick(project, geometry, DVec3::new(-10.0, 1.5, 0.5), DVec3::X).map(|(hit, _)| hit)
+            pick(project, geometry, DVec3::new(-10.0, 1.5, 0.5), DVec3::X, |e| {
+                project.is_visible(e)
+            })
+            .map(|(hit, _)| hit)
         };
         assert_eq!(ray(&project, &geometry), Some(near_id));
 
@@ -503,7 +529,9 @@ mod tests {
         };
         let (space, slab) = (only(KindTag::Space), only(KindTag::Slab));
         let elevation = project.storeys.get(ground).unwrap().elevation;
-        let ray = |origin: DVec3, dir: DVec3| pick(&project, &geometry, origin, dir).expect("a hit");
+        let ray = |origin: DVec3, dir: DVec3| {
+            pick(&project, &geometry, origin, dir, |e| project.is_visible(e)).expect("a hit")
+        };
 
         // From above, through the upper floor's stair opening (x 6-9,
         // y 1-2.2) and the landing's hole over it, onto the ground floor.

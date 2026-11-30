@@ -244,7 +244,7 @@ fn ui_007_plan_and_3d_side_by_side_share_the_selection() {
     assert!(rect.contains(pos), "the wall is visible in the plan");
     click_at(&mut h, pos);
     let ws = h.state_mut().workspace();
-    assert_eq!(ws.selection.iter().copied().collect::<Vec<_>>(), vec![wall]);
+    assert_eq!(ws.selection.elements(), vec![wall]);
     // Without a GPU the 3D pane draws no scene, so SceneKey::of stands for
     // it: view3d.rs builds every 3D view's scene from SceneKey::of(ws), whose
     // selection is the workspace's, so this repeats the assertion above and

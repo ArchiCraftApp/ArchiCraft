@@ -7,8 +7,6 @@
 //! Positions are uploaded relative to a local origin near the model, so that
 //! large coordinates do not lose precision in `f32`.
 
-use std::collections::HashSet;
-
 use archicraft_geometry::{MATERIAL_LESS_COLOR, MATERIAL_LESS_OPACITY, ModelGeometry};
 use archicraft_model::glam::{DMat4, DVec3};
 use archicraft_model::{ElementId, Project};
@@ -118,12 +116,15 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// Builds the scene from the evaluated geometry. Elements on hidden layers
 /// are left out, and so are elements of kinds without a body, such as texts,
-/// which only their drafting views draw (ANN-002); selected elements are
-/// drawn in the selection colour, and the hovered element is tinted.
+/// which only their drafting views draw (ANN-002); the selected elements,
+/// `selection` sorted as in [`SceneKey`], are drawn in the selection colour,
+/// and the hovered element is tinted.
+///
+/// [`SceneKey`]: crate::workspace::SceneKey
 pub fn build_scene(
     project: &Project,
     geometry: &ModelGeometry,
-    selection: &HashSet<ElementId>,
+    selection: &[ElementId],
     hover: Option<ElementId>,
 ) -> SceneData {
     let mut bounds: Option<(DVec3, DVec3)> = None;
@@ -150,7 +151,7 @@ pub fn build_scene(
         ..SceneData::default()
     };
     for (element, g, offset) in visible {
-        let selected = selection.contains(&element.id);
+        let selected = selection.binary_search(&element.id).is_ok();
         let hovered = hover == Some(element.id);
         for part in g.bodies() {
             let (rgb, opacity) = match part.material {
@@ -629,7 +630,7 @@ mod tests {
     fn scene_contains_every_visible_triangle() {
         let project = samples::two_storey_shell();
         let geometry = ModelGeometry::evaluate(&project);
-        let scene = build_scene(&project, &geometry, &HashSet::new(), None);
+        let scene = build_scene(&project, &geometry, &[], None);
         let triangles: usize = geometry
             .elements
             .values()
@@ -684,7 +685,7 @@ mod tests {
             .sum();
         assert!(part_edges > 0);
 
-        let scene = build_scene(&project, &geometry, &HashSet::new(), None);
+        let scene = build_scene(&project, &geometry, &[], None);
         assert_eq!(
             scene.opaque.len() + scene.transparent.len(),
             (own_triangles + part_triangles) * 3
@@ -722,7 +723,7 @@ mod tests {
             .sum();
         assert!(triangles > 0);
 
-        let scene = build_scene(&project, &geometry, &HashSet::new(), None);
+        let scene = build_scene(&project, &geometry, &[], None);
         assert!(scene.opaque.is_empty());
         assert_eq!(scene.transparent.len(), triangles * 3);
         assert!(scene.transparent.iter().all(|v| v.color == MATERIAL_LESS_APPEARANCE));
@@ -753,12 +754,12 @@ mod tests {
         let mut geometry = ModelGeometry::evaluate(&project);
         assert!(geometry.problems.is_empty(), "{:?}", geometry.problems);
         assert_eq!(geometry.get(note_id), Some(&ElementGeometry::default()));
-        let only_the_box = build_scene(&project, &geometry, &HashSet::new(), None);
+        let only_the_box = build_scene(&project, &geometry, &[], None);
         assert!(!only_the_box.opaque.is_empty());
 
         let a_box = geometry.get(box_id).unwrap().clone();
         geometry.elements.insert(note_id, Arc::new(a_box));
-        let scene = build_scene(&project, &geometry, &HashSet::from([note_id]), Some(note_id));
+        let scene = build_scene(&project, &geometry, &[note_id], Some(note_id));
         assert_eq!(scene.opaque.len(), only_the_box.opaque.len());
         assert!(scene.transparent.is_empty());
         assert_eq!(scene.edges.len(), only_the_box.edges.len());
@@ -771,7 +772,7 @@ mod tests {
         let project = samples::storey_with_walls_and_slab();
         let geometry = ModelGeometry::evaluate(&project);
         let wall = *project.elements.keys().next().unwrap();
-        let selection = HashSet::from([wall]);
+        let selection = [wall];
         let scene = build_scene(&project, &geometry, &selection, None);
         assert!(scene.opaque.iter().any(|v| v.color == SELECTION_COLOR));
     }

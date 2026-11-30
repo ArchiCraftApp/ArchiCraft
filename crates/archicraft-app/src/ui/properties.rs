@@ -161,9 +161,9 @@ fn summary(ws: &Workspace, editing: &Editing) -> String {
         Subject::Selection => {
             let project = &ws.doc.project;
             let kinds = common(
-                ws.selection
-                    .iter()
-                    .filter_map(|id| project.element(*id))
+                ws.selected_ids()
+                    .into_iter()
+                    .filter_map(|id| project.element(id))
                     .map(Element::tag),
             );
             let what = kinds.map_or_else(
@@ -299,7 +299,11 @@ fn selection_only_fields(ui: &mut Ui, ws: &mut Workspace, editing: &mut Editing,
 
 fn lock_toggle(ui: &mut Ui, ws: &mut Workspace) {
     let project = &ws.doc.project;
-    let selected: Vec<&Element> = ws.selection.iter().filter_map(|id| project.element(*id)).collect();
+    let selected: Vec<&Element> = ws
+        .selected_ids()
+        .into_iter()
+        .filter_map(|id| project.element(id))
+        .collect();
     if selected.is_empty() {
         return;
     }
@@ -349,7 +353,7 @@ fn selected_group(ws: &Workspace) -> Option<GroupId> {
         .into_iter()
         .filter(|id| project.element(*id).is_some_and(|e| project.is_visible(e)))
         .count();
-    (visible == ws.selection.len()).then_some(*group)
+    (visible == ws.selected_ids().len()).then_some(*group)
 }
 
 /// The name and size of the selected group `group`, such as "Group: Group

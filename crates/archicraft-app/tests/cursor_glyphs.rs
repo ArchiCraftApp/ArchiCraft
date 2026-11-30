@@ -301,7 +301,7 @@ fn the_selected_slabs_outline_is_hovered_under_reference_lines() {
     harness.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     harness.run_steps(1);
     let ws = harness.state_mut().workspace();
-    let selection: Vec<_> = ws.selection.iter().copied().collect();
+    let selection: Vec<_> = ws.selection.elements();
     assert_eq!(selection, [slab], "the click selects the slab");
     assert!(ws.tool.points.is_empty(), "and places no point");
     let pos = settled_screen_pos(&mut harness, south);

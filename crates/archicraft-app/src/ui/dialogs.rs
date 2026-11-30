@@ -952,8 +952,7 @@ pub fn problems_panel(ui: &mut Ui, ws: &mut Workspace, load_problems: &[archicra
                 .map_or_else(|| id.to_string(), |e| e.name.clone());
             let message = ws.render(message);
             if ui.link(format!("{name}: {message}")).clicked() {
-                ws.selection.clear();
-                ws.selection.insert(*id);
+                ws.select_ids(&[*id]);
                 ws.requests.push(Request::ZoomTo(vec![*id]));
             }
         }

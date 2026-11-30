@@ -263,7 +263,7 @@ impl PlanInput {
             constraint_reference: ws.prefs.constraint_reference,
             snap_step: ws.prefs.snap_step,
             tracker_xyz: ws.prefs.tracker_xyz,
-            selection: ws.selection.iter().copied().collect(),
+            selection: ws.selection.elements(),
             input: ws.prefs.input,
         }
     }
@@ -504,14 +504,17 @@ fn texts_in_rect(
         .collect()
 }
 
-/// Elements under the plan point `world` at the screen point `pos`, topmost
-/// first (SEL-001): the text under the pointer, then the space whose stamp
-/// is under it, as texts and stamps are drawn on top in that order, then
-/// [`PlanDrawing::pick`].
-fn pick(
+/// Elements under the plan point `world` at the screen point `pos` of the
+/// plan view `plan` draws, topmost first (SEL-001): the text under the
+/// pointer, then the space whose stamp is under it, as texts and stamps are
+/// drawn on top in that order, then [`PlanDrawing::pick`]. Elements the
+/// view does not let select are left out (SEL-007,
+/// [`Workspace::is_selectable`]), so that a click or hover reaches what
+/// lies under them.
+pub(crate) fn pick(
+    ws: &Workspace,
     plan: &PlanDrawing,
-    texts: &[(ElementId, LaidOutText)],
-    stamps: &[(ElementId, LaidOutText)],
+    (stamps, texts): (&LaidOutTexts, &LaidOutTexts),
     world: DVec2,
     pos: Pos2,
     tolerance: f64,
@@ -527,6 +530,14 @@ fn pick(
         if !candidates.contains(&id) {
             candidates.push(id);
         }
+    }
+    if let Some(storey) = plan.storey {
+        let project = &ws.doc.project;
+        candidates.retain(|id| {
+            project
+                .element(*id)
+                .is_some_and(|e| ws.is_selectable(e, Pane::Plan(storey)))
+        });
     }
     candidates
 }
@@ -728,8 +739,17 @@ fn draw_plan(
     for (_, text) in texts {
         paint(painter, text, palette.text);
     }
+    // A selected element this view's filter hides stays selected for the
+    // other views but is not highlighted here (SEL-007).
+    let shown = |id: ElementId| {
+        plan.storey.is_none_or(|storey| {
+            project
+                .element(id)
+                .is_some_and(|e| ws.is_selectable(e, Pane::Plan(storey)))
+        })
+    };
     for element in &plan.elements {
-        let selected = ws.selection.contains(&element.id);
+        let selected = ws.selection.contains_element(element.id) && shown(element.id);
         if let Some([a, b]) = element.reference_line
             && (selected || ws.prefs.show_reference_lines)
         {
@@ -737,7 +757,7 @@ fn draw_plan(
             reference_line(painter, camera.to_screen(rect, a), camera.to_screen(rect, b), color);
         }
     }
-    if let Some(id) = ws.hover.filter(|id| !ws.selection.contains(id)) {
+    if let Some(id) = ws.hover.filter(|id| !ws.selection.contains_element(*id)) {
         element_outline(
             painter,
             rect,
@@ -749,14 +769,14 @@ fn draw_plan(
         );
     }
     let mut selected_texts = Vec::new();
-    for id in &ws.selection {
+    for id in ws.selection.elements().into_iter().filter(|id| shown(*id)) {
         selected_texts.extend(element_outline(
             painter,
             rect,
             camera,
             plan,
             texts,
-            *id,
+            id,
             Stroke::new(HIGHLIGHT_WIDTH, palette.selection),
         ));
     }
@@ -1095,9 +1115,9 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     if let Some(world) = cursor_world {
         if transfer.is_some() || (selecting && !ws.tool.is_drawing()) {
             let candidates = pick(
+                ws,
                 &plan,
-                &state.texts,
-                &state.stamps,
+                (&state.stamps, &state.texts),
                 world,
                 camera.to_screen(rect, world),
                 pick_tolerance,
@@ -1183,9 +1203,9 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     {
         let shift = ui.input(|i| i.modifiers.shift);
         let candidates = pick(
+            ws,
             &plan,
-            &state.texts,
-            &state.stamps,
+            (&state.stamps, &state.texts),
             world,
             camera.to_screen(rect, world),
             pick_tolerance,
@@ -1203,7 +1223,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
             (true, Some(first)) => Some(first),
             _ => {
                 let hit = candidates.get(index % candidates.len().max(1)).copied();
-                ws.click_select(hit, shift);
+                ws.click_select(pane, hit, shift);
                 hit
             }
         };
@@ -1315,7 +1335,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
             (a.min(b), a.max(b)),
             fully,
         ));
-        ws.select_area(&caught, shift);
+        ws.select_area(pane, &caught, shift);
     }
     if !response.dragged_by(PointerButton::Primary) {
         state.area_start = None;
@@ -1437,7 +1457,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         );
     }
 
-    response.context_menu(|ui| context_menu(ui, ws));
+    response.context_menu(|ui| context_menu(ui, ws, pane));
     state.editor = text_editor(ui, ws, &state, storey);
     ws.plan_views.insert(storey, state);
 }
@@ -1572,8 +1592,7 @@ fn execute_tool_command(ws: &mut Workspace, command: Command) {
         _ => Vec::new(),
     };
     if ws.execute(command) && !created.is_empty() {
-        ws.selection.clear();
-        ws.selection.extend(created);
+        ws.select_ids(&created);
     }
 }
 
@@ -1590,7 +1609,9 @@ fn apply(ws: &mut Workspace, effect: Effect) {
             ws.execute(command);
         }
         Effect::Error(message) => ws.error(message),
-        Effect::NothingToCancel if !ws.selection.is_empty() => ws.selection.clear(),
+        Effect::NothingToCancel if !ws.selection.is_empty() => {
+            ws.clear_selection();
+        }
         Effect::NothingToCancel => ws.select_tool(ToolKind::Select),
     }
     ws.settle_consumer();
@@ -1727,7 +1748,7 @@ fn send_key(ws: &mut Workspace, input: Option<&PlanInput>, key: KeyInput) {
 /// The plan's context menu. The user origin items come first, above the
 /// input and selection items; while a transient consumer takes points, the
 /// hovered element is not selected (INP-014).
-fn context_menu(ui: &mut Ui, ws: &mut Workspace) {
+fn context_menu(ui: &mut Ui, ws: &mut Workspace, pane: Pane) {
     if ui.button("Place user origin").clicked() {
         ws.place_user_origin();
         ui.close();
@@ -1766,7 +1787,7 @@ fn context_menu(ui: &mut Ui, ws: &mut Workspace) {
         ui.separator();
     }
     if let Some(id) = ws.hover {
-        ws.select_for_menu(id);
+        ws.select_for_menu(pane, id);
     }
     let has_selection = !ws.selection.is_empty();
     if ui.add_enabled(has_selection, egui::Button::new("Delete")).clicked() {

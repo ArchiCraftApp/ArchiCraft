@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use archicraft_app::ArchiCraftApp;
 use archicraft_app::commands::{Binding, Origin};
-use archicraft_app::views::view3d::pick;
+use archicraft_app::views::view3d::pick_in;
 use archicraft_app::workspace::{Pane, Request};
 use archicraft_model::glam::DVec2;
 use archicraft_model::{Command, ElementId};
@@ -83,7 +83,13 @@ fn shift_click(harness: &mut App, pos: egui::Pos2) {
 
 /// The selection as a set.
 fn selection(harness: &mut App) -> HashSet<ElementId> {
-    harness.state_mut().workspace().selection.clone()
+    harness
+        .state_mut()
+        .workspace()
+        .selection
+        .elements()
+        .into_iter()
+        .collect()
 }
 
 fn set(ids: &[ElementId]) -> HashSet<ElementId> {
@@ -92,7 +98,7 @@ fn set(ids: &[ElementId]) -> HashSet<ElementId> {
 
 /// Selects exactly `ids`, as clicks with groups suspended would.
 fn select(harness: &mut App, ids: &[ElementId]) {
-    harness.state_mut().workspace().selection = set(ids);
+    harness.state_mut().workspace().selection = ids.iter().copied().collect();
     harness.run_steps(2);
 }
 
@@ -153,7 +159,7 @@ fn open_3d_at(harness: &mut App, element: ElementId) -> egui::Pos2 {
         for ix in 1..60 {
             let p = rect.min + egui::vec2(rect.width() * ix as f32 / 60.0, rect.height() * iy as f32 / 60.0);
             let (origin, dir) = state.camera.ray(rect, p);
-            if pick(&ws.doc.project, &geometry, origin, dir).is_some_and(|(id, _)| id == element) {
+            if pick_in(ws, view, &geometry, origin, dir).is_some_and(|(id, _)| id == element) {
                 return p;
             }
         }
