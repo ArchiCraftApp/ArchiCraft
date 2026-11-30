@@ -6,7 +6,7 @@
 //! bodies. Each kind's generator is one module here implementing
 //! [`GeometryKind`] for the model's payload, listed once in the
 //! `generators!` invocation below, which generates [`GENERATORS`] and the
-//! dispatch of [`local_extent`] and [`evaluate`]. Adding a kind's geometry
+//! dispatch of [`local_extent`], [`evaluate`] and [`plan_footprint`]. Adding a kind's geometry
 //! is one module plus one line, as in the model's registry, and
 //! [`crate::evaluate`] stays generic. The IFCX writer joins the model's part
 //! classes and the part bodies by role.
@@ -21,7 +21,10 @@
 //! in through [`EvalContext`], so that evaluation can later become
 //! incremental.
 
+use archicraft_model::tolerance::cross_is_zero;
 use archicraft_model::{Element, ElementKind, KindTag, Project};
+use geo::{LineString, MultiPolygon, Polygon};
+use glam::DVec2;
 
 use crate::GeometryError;
 use crate::evaluate::ElementGeometry;
@@ -81,6 +84,41 @@ pub trait GeometryKind {
     /// [`PartGeometry`](crate::evaluate::PartGeometry) per entry of the
     /// model's `Kind::parts`, in that order and with those roles (IFX-016).
     fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ElementGeometry, GeometryError>;
+
+    /// The element's bodies `geometry` (its evaluation) projected to plan
+    /// (SEL-002): the region in which a click in a plan view hits its body.
+    /// By default the union of the faces of every body that look down
+    /// ([`bodies_footprint`]), which for a wall is the junction-resolved
+    /// footprint its body is extruded from; a kind that knows its plan
+    /// outline returns it instead. `ctx.footprint` is `None` here.
+    fn plan_footprint(&self, _ctx: &EvalContext<'_>, geometry: &ElementGeometry) -> MultiPolygon<f64> {
+        bodies_footprint(geometry)
+    }
+}
+
+/// The union of the faces of `geometry`'s bodies that look down, projected
+/// to plan: the default of [`GeometryKind::plan_footprint`] (SEL-002). A
+/// body seen from below shows these faces only, so their union is the
+/// body's outline in plan, holes included; faces that are vertical up to
+/// rounding add nothing.
+pub fn bodies_footprint(geometry: &ElementGeometry) -> MultiPolygon<f64> {
+    let triangles: Vec<Polygon<f64>> = geometry
+        .bodies()
+        .flat_map(|part| part.mesh.triangles())
+        .filter(|[a, b, c]| (*b - *a).cross(*c - *a).z < 0.0)
+        // Seen from above a face that looks down turns clockwise.
+        .map(|[a, b, c]| [a, c, b].map(|p| p.truncate()))
+        .filter(|[a, b, c]| !cross_is_zero(*a, *b, *c))
+        .map(|t| polygon(&t, &[]))
+        .collect();
+    geo::unary_union(&triangles)
+}
+
+/// The polygon with the ring `outer` and the rings `holes`, each without
+/// its closing point.
+pub(crate) fn polygon(outer: &[DVec2], holes: &[Vec<DVec2>]) -> Polygon<f64> {
+    let ring = |points: &[DVec2]| LineString::from(points.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
+    Polygon::new(ring(outer), holes.iter().map(|h| ring(h)).collect())
 }
 
 /// Generates the registry from one list of `module => Payload` entries, each
@@ -108,6 +146,15 @@ macro_rules! generators {
             match &ctx.element.kind {
                 $($(#[$meta])* ElementKind::$Payload(kind) => kind.evaluate(ctx),)+
                 _ => Err(GeometryError::UnsupportedKind(ctx.element.tag())),
+            }
+        }
+
+        /// See [`GeometryKind::plan_footprint`]; [`bodies_footprint`] for a
+        /// kind without a generator.
+        pub fn plan_footprint(ctx: &EvalContext<'_>, geometry: &ElementGeometry) -> MultiPolygon<f64> {
+            match &ctx.element.kind {
+                $($(#[$meta])* ElementKind::$Payload(kind) => kind.plan_footprint(ctx, geometry),)+
+                _ => bodies_footprint(geometry),
             }
         }
     };

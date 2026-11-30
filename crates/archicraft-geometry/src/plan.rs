@@ -9,15 +9,24 @@
 //! same material are merged, so joined walls show no seam. A part whose top
 //! or bottom lies within the model tolerance of the cut plane is not cut
 //! (NFR-ACC-003).
+//!
+//! A plan is also what clicks in a plan view hit (SEL-001, SEL-002): each
+//! element's lines, its footprint (its bodies projected to plan) and its
+//! nodes, indexed once when the plan is built ([`PlanDrawing::candidates`]).
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use archicraft_model::units::{NumberFormat, UnitSettings, format_area};
-use archicraft_model::{Element, ElementId, MODEL_TOLERANCE, MaterialId, Project, Space, StoreyId};
-use geo::{Centroid, InteriorPoint, LineString, MultiPolygon, Polygon};
+use archicraft_model::{Element, ElementId, MODEL_TOLERANCE, MaterialId, PartRef, Project, Space, StoreyId};
+use geo::{BoundingRect, Centroid, InteriorPoint, LineString, MultiPolygon, Polygon};
 use glam::DVec2;
+use rstar::RTree;
+use rstar::primitives::{GeomWithData, Line, Rectangle};
 
 use crate::evaluate::ModelGeometry;
+use crate::kinds::{self, EvalContext};
 use crate::slice::{loops_to_polygons, slice_loops};
 use crate::triangulate::triangulate;
 
@@ -33,6 +42,16 @@ pub struct PlanElement {
     pub overhead: Vec<[DVec2; 2]>,
     /// Wall reference line (WAL-007).
     pub reference_line: Option<[DVec2; 2]>,
+    /// The element's bodies projected to plan, through its kind's
+    /// [`GeometryKind::plan_footprint`](crate::GeometryKind::plan_footprint):
+    /// a click inside hits the body (SEL-002). Empty for an element the plan
+    /// draws no body of, such as a space, which its stamp stands for.
+    pub footprint: MultiPolygon<f64>,
+    /// The element's nodes at their plan anchors (SEL-002, SEL-008): the
+    /// [`PartRef::Node`] parts of its kind's `part_refs`, in that order, such
+    /// as a wall's start and end. Empty where [`footprint`](Self::footprint)
+    /// is.
+    pub nodes: Vec<(DVec2, PartRef)>,
 }
 
 /// A filled triangle mesh in plan coordinates.
@@ -138,6 +157,181 @@ pub struct PlanDrawing {
     pub cut_regions: Vec<CutRegion>,
     /// The plan symbols of the spaces in model order (SPC-001).
     pub stamps: Vec<PlanStamp>,
+    /// The lines, nodes and regions of `elements` and the boundaries of
+    /// `stamps`, indexed when the plan is built ([`plan_drawing`]) for
+    /// [`PlanDrawing::candidates`].
+    index: PickIndex,
+}
+
+/// How a pick hits an element in plan (SEL-002), in the order candidates
+/// are ranked by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// Within the node tolerance of the element's node, this part.
+    Node(PartRef),
+    /// Within the line tolerance of one of the element's lines.
+    Edge,
+    /// Inside the element's body: a cut region or its footprint.
+    Body,
+}
+
+impl Hit {
+    fn class(self) -> u8 {
+        match self {
+            Hit::Node(_) => 0,
+            Hit::Edge => 1,
+            Hit::Body => 2,
+        }
+    }
+}
+
+/// What a pick may hit (SEL-002).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PickMode {
+    /// Bodies, edges and nodes.
+    #[default]
+    BodiesEdgesNodes,
+    /// Edges and nodes only: a point inside a body hits nothing.
+    EdgesNodesOnly,
+}
+
+/// How far from a line or a node a pick still hits it, in metres in plan
+/// (SEL-002). A view derives them from screen distances: its pick
+/// tolerance for lines and the snap radius for nodes (Appendix D.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickTolerance {
+    pub line: f64,
+    pub node: f64,
+}
+
+/// An element under a pick (SEL-001, SEL-002): how it is hit at best and
+/// the distance from the pick to what is hit, zero for a body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Candidate {
+    pub id: ElementId,
+    pub hit: Hit,
+    pub distance: f64,
+}
+
+/// How the plan draws a line or a body region, in the order candidates of
+/// one hit class are ranked by: cut before projected before overhead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Drawn {
+    Cut,
+    Projected,
+    Overhead,
+}
+
+/// What an indexed line belongs to: an element by its position in
+/// [`PlanDrawing::elements`], or a space's boundary by its stamp's position
+/// in [`PlanDrawing::stamps`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineOwner {
+    Element(u32, Drawn),
+    Stamp(u32),
+}
+
+/// A body region of an element: one of its cut polygons, or one polygon of
+/// its footprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Cut(u32),
+    Footprint(u32),
+}
+
+type LineEntry = GeomWithData<Line<[f64; 2]>, LineOwner>;
+/// A node: the element's position and the node's position in its
+/// [`PlanElement::nodes`].
+type NodeEntry = GeomWithData<[f64; 2], (u32, u32)>;
+/// The bounds of a body region and the element's position.
+type RegionEntry = GeomWithData<Rectangle<[f64; 2]>, (u32, Region)>;
+
+/// The R-trees [`PlanDrawing::candidates`] queries, built once per plan.
+#[derive(Clone, Debug, Default)]
+struct PickIndex {
+    lines: RTree<LineEntry>,
+    nodes: RTree<NodeEntry>,
+    regions: RTree<RegionEntry>,
+}
+
+fn coords(p: DVec2) -> [f64; 2] {
+    [p.x, p.y]
+}
+
+impl PickIndex {
+    fn new(elements: &[PlanElement], stamps: &[PlanStamp]) -> Self {
+        let mut lines: Vec<LineEntry> = Vec::new();
+        let mut nodes: Vec<NodeEntry> = Vec::new();
+        let mut regions: Vec<RegionEntry> = Vec::new();
+        let line = |[a, b]: [DVec2; 2], owner| GeomWithData::new(Line::new(coords(a), coords(b)), owner);
+        let region = |polygon: &Polygon<f64>, data| {
+            let bounds = polygon.bounding_rect()?;
+            let corners = [bounds.min(), bounds.max()].map(|c| [c.x, c.y]);
+            Some(GeomWithData::new(Rectangle::from_corners(corners[0], corners[1]), data))
+        };
+        for (i, element) in (0u32..).zip(elements) {
+            for polygon in &element.cut {
+                for ring in polygon_rings(polygon) {
+                    let n = ring.len();
+                    lines.extend((0..n).map(|k| line([ring[k], ring[(k + 1) % n]], LineOwner::Element(i, Drawn::Cut))));
+                }
+            }
+            lines.extend(
+                element
+                    .projected
+                    .iter()
+                    .map(|s| line(*s, LineOwner::Element(i, Drawn::Projected))),
+            );
+            lines.extend(
+                element
+                    .overhead
+                    .iter()
+                    .map(|s| line(*s, LineOwner::Element(i, Drawn::Overhead))),
+            );
+            nodes.extend(
+                (0u32..)
+                    .zip(&element.nodes)
+                    .map(|(k, (p, _))| GeomWithData::new(coords(*p), (i, k))),
+            );
+            regions.extend(
+                (0u32..)
+                    .zip(&element.cut)
+                    .filter_map(|(k, poly)| region(poly, (i, Region::Cut(k)))),
+            );
+            regions.extend(
+                (0u32..)
+                    .zip(&element.footprint)
+                    .filter_map(|(k, poly)| region(poly, (i, Region::Footprint(k)))),
+            );
+        }
+        for (j, stamp) in (0u32..).zip(stamps) {
+            lines.extend(stamp.segments().into_iter().map(|s| line(s, LineOwner::Stamp(j))));
+        }
+        Self {
+            lines: RTree::bulk_load(lines),
+            nodes: RTree::bulk_load(nodes),
+            regions: RTree::bulk_load(regions),
+        }
+    }
+}
+
+/// The squared search radius for `tolerance` in an R-tree query: larger by
+/// the model tolerance (NFR-ACC-003), so that rounding in the tree's
+/// distances drops nothing that the exact test afterwards accepts.
+fn search_radius_2(tolerance: f64) -> f64 {
+    (tolerance + MODEL_TOLERANCE).powi(2)
+}
+
+/// The best hit of one element during [`PlanDrawing::candidates`]: its rank
+/// within the element, then the hit and its distance.
+#[derive(Clone, Copy, Debug)]
+struct Best {
+    rank: (u8, Drawn),
+    hit: Hit,
+    distance: f64,
+    /// The node's position in [`PlanElement::nodes`], so that equally near
+    /// nodes resolve to the first.
+    node: u32,
 }
 
 /// The vertical range of a plan view, relative to the storey elevation.
@@ -211,13 +405,7 @@ pub fn plan_drawing(
         let Some(body) = geometry.get(element.id) else {
             continue;
         };
-        let mut plan = PlanElement {
-            id: element.id,
-            cut: Vec::new(),
-            projected: Vec::new(),
-            overhead: Vec::new(),
-            reference_line: None,
-        };
+        let mut plan = PlanElement::new(element.id);
         // The parts of a compound element are classified like its own
         // body, under the element id (IFX-016). A cut part without a
         // material is not drawn: its kind draws its own plan symbol, like
@@ -245,6 +433,23 @@ pub fn plan_drawing(
                 }
             }
         }
+        // A click hits the bodies the plan draws by their footprint and
+        // their nodes (SEL-002); a space is hit by its stamp's boundary.
+        if plan.draws_body() {
+            let ctx = EvalContext {
+                project,
+                element,
+                footprint: None,
+            };
+            plan.footprint = kinds::plan_footprint(&ctx, body);
+            plan.nodes = element
+                .kind
+                .part_refs()
+                .into_iter()
+                .filter(|part| matches!(part, PartRef::Node { .. }))
+                .filter_map(|part| Some((element.kind.part_anchor(&part)?, part)))
+                .collect();
+        }
         if let Some(wall) = element.as_wall() {
             plan.reference_line = Some([wall.start, wall.end]);
         }
@@ -265,11 +470,13 @@ pub fn plan_drawing(
             }
         })
         .collect();
+    let index = PickIndex::new(&elements, &stamps);
     PlanDrawing {
         storey: Some(storey),
         elements,
         cut_regions,
         stamps,
+        index,
     }
 }
 
@@ -351,6 +558,46 @@ fn segments_in_rect(
 }
 
 impl PlanElement {
+    /// An element that the plan draws nothing of yet.
+    pub fn new(id: ElementId) -> Self {
+        Self {
+            id,
+            cut: Vec::new(),
+            projected: Vec::new(),
+            overhead: Vec::new(),
+            reference_line: None,
+            footprint: MultiPolygon(Vec::new()),
+            nodes: Vec::new(),
+        }
+    }
+
+    /// True if the plan draws anything of the element's bodies.
+    fn draws_body(&self) -> bool {
+        !(self.cut.is_empty() && self.projected.is_empty() && self.overhead.is_empty())
+    }
+
+    /// How the element is drawn at its most prominent: cut, else projected,
+    /// else overhead. Ranks its node hits.
+    fn drawn(&self) -> Drawn {
+        if !self.cut.is_empty() {
+            Drawn::Cut
+        } else {
+            self.uncut_drawn()
+        }
+    }
+
+    /// How the element's body outside its cut regions is drawn: projected,
+    /// else overhead. Ranks its footprint hits outside the cut regions.
+    fn uncut_drawn(&self) -> Drawn {
+        if !self.projected.is_empty() {
+            Drawn::Projected
+        } else if !self.overhead.is_empty() {
+            Drawn::Overhead
+        } else {
+            Drawn::Cut
+        }
+    }
+
     /// All outline segments of this element.
     pub fn segments(&self) -> Vec<[DVec2; 2]> {
         let mut out: Vec<[DVec2; 2]> = Vec::new();
@@ -388,30 +635,122 @@ impl PlanElement {
 }
 
 impl PlanDrawing {
-    /// Elements under `p`, topmost first: elements whose cut region contains
-    /// the point come before elements that are only near a line, and
-    /// spaces near their boundary come last, as they are drawn below the
-    /// construction elements (SEL-001, SPC-001). A space's stamp is laid
-    /// out by the view, which picks it.
-    pub fn pick(&self, p: DVec2, tolerance: f64) -> Vec<ElementId> {
-        let mut inside: Vec<ElementId> = Vec::new();
-        let mut near: Vec<ElementId> = Vec::new();
-        for element in self.elements.iter().rev() {
-            if element.cut.iter().any(|poly| point_in_polygon(p, poly)) {
-                inside.push(element.id);
-            } else if element.hit(p, tolerance) {
-                near.push(element.id);
+    /// The elements under `p` (SEL-001, SEL-002), each once with its best
+    /// hit, from the index built with the plan: nothing else is read.
+    ///
+    /// An element is hit on a node within `tolerance.node`, on a line within
+    /// `tolerance.line`, or, unless `mode` is
+    /// [`PickMode::EdgesNodesOnly`], on its body: a point inside a cut region
+    /// or its [`footprint`](PlanElement::footprint), so that an element
+    /// drawn only projected or overhead is hit inside too. Candidates are
+    /// ordered by their hit, nodes before edges before bodies, then by how
+    /// the hit part is drawn, cut before projected before overhead (a node
+    /// by how its element is drawn at its most prominent), then topmost
+    /// first (later in model order). Spaces near their boundary come last,
+    /// topmost first, as edges, since they are drawn below the construction
+    /// elements (SPC-001); a space's stamp is laid out by the view, which
+    /// picks it.
+    pub fn candidates(&self, p: DVec2, tolerance: PickTolerance, mode: PickMode) -> Vec<Candidate> {
+        let q = coords(p);
+        let mut best: BTreeMap<u32, Best> = BTreeMap::new();
+        let mut offer = |element: u32, hit: Hit, drawn: Drawn, distance: f64, node: u32| {
+            let offered = Best {
+                rank: (hit.class(), drawn),
+                hit,
+                distance,
+                node,
+            };
+            match best.entry(element) {
+                Entry::Vacant(entry) => {
+                    entry.insert(offered);
+                }
+                Entry::Occupied(mut entry) => {
+                    let old = entry.get();
+                    if (offered.rank, offered.distance, offered.node) < (old.rank, old.distance, old.node) {
+                        entry.insert(offered);
+                    }
+                }
+            }
+        };
+        for entry in self
+            .index
+            .nodes
+            .locate_within_distance(q, search_radius_2(tolerance.node))
+        {
+            let (i, k) = entry.data;
+            let element = &self.elements[i as usize];
+            let (at, part) = element.nodes[k as usize];
+            let distance = at.distance(p);
+            if distance <= tolerance.node {
+                offer(i, Hit::Node(part), element.drawn(), distance, k);
             }
         }
-        inside.extend(near);
-        inside.extend(
-            self.stamps
-                .iter()
-                .rev()
-                .filter(|stamp| stamp.on_boundary(p, tolerance))
-                .map(|stamp| stamp.element),
-        );
-        inside
+        let mut spaces: BTreeMap<u32, f64> = BTreeMap::new();
+        for entry in self
+            .index
+            .lines
+            .locate_within_distance(q, search_radius_2(tolerance.line))
+        {
+            let [a, b] = [entry.geom().from, entry.geom().to].map(|[x, y]| DVec2::new(x, y));
+            let distance = segment_distance(p, a, b);
+            if distance > tolerance.line {
+                continue;
+            }
+            match entry.data {
+                LineOwner::Element(i, drawn) => offer(i, Hit::Edge, drawn, distance, 0),
+                LineOwner::Stamp(j) => {
+                    let nearest = spaces.entry(j).or_insert(distance);
+                    *nearest = nearest.min(distance);
+                }
+            }
+        }
+        if mode == PickMode::BodiesEdgesNodes {
+            for entry in self.index.regions.locate_all_at_point(&q) {
+                let (i, region) = entry.data;
+                let element = &self.elements[i as usize];
+                let (polygon, drawn) = match region {
+                    Region::Cut(k) => (&element.cut[k as usize], Drawn::Cut),
+                    Region::Footprint(k) => (&element.footprint.0[k as usize], element.uncut_drawn()),
+                };
+                if point_in_polygon(p, polygon) {
+                    offer(i, Hit::Body, drawn, 0.0, 0);
+                }
+            }
+        }
+        let mut ranked: Vec<(u32, Best)> = best.into_iter().collect();
+        ranked.sort_by_key(|(i, b)| (b.rank, Reverse(*i)));
+        let mut found: Vec<Candidate> = ranked
+            .into_iter()
+            .map(|(i, b)| Candidate {
+                id: self.elements[i as usize].id,
+                hit: b.hit,
+                distance: b.distance,
+            })
+            .collect();
+        for (j, distance) in spaces.into_iter().rev() {
+            let id = self.stamps[j as usize].element;
+            if found.iter().all(|c| c.id != id) {
+                found.push(Candidate {
+                    id,
+                    hit: Hit::Edge,
+                    distance,
+                });
+            }
+        }
+        found
+    }
+
+    /// The ids of the [`candidates`](Self::candidates) under `p` in their
+    /// order, bodies, edges and nodes all hit within `tolerance`.
+    pub fn pick(&self, p: DVec2, tolerance: f64) -> Vec<ElementId> {
+        let tolerance = PickTolerance {
+            line: tolerance,
+            node: tolerance,
+        };
+        self.candidates(p, tolerance, PickMode::BodiesEdgesNodes)
+            .into_iter()
+            .map(|c| c.id)
+            .collect()
     }
 
     /// The elements an area selection catches (SEL-003): by their lines, and

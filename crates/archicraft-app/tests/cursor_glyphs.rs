@@ -282,16 +282,18 @@ fn the_selected_slabs_outline_is_hovered_under_reference_lines() {
     };
     assert_ticks(&ticks(&mut harness, pos), &[DVec2::new(4.0, 0.0), DVec2::new(8.0, 0.0)]);
 
-    // Select the slab as a user does: Cmd+click (Ctrl elsewhere) on its
-    // outline with the wall tool, which selects instead of placing a point.
-    let on_outline = settled_screen_pos(&mut harness, DVec2::new(8.5, -0.02));
+    // Select the slab as a user does: Cmd+click (Ctrl elsewhere) inside it
+    // with the wall tool, which selects instead of placing a point. The
+    // click hits its body (SEL-002); a click on its outline would hit the
+    // cut walls' faces above it first.
+    let inside = settled_screen_pos(&mut harness, DVec2::new(8.0, 4.5));
     let command = egui::Modifiers::COMMAND;
     harness.event(egui::Event::ModifiersChanged(command));
-    harness.hover_at(on_outline);
+    harness.hover_at(inside);
     harness.run_steps(1);
     for pressed in [true, false] {
         harness.event(egui::Event::PointerButton {
-            pos: on_outline,
+            pos: inside,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: command,
