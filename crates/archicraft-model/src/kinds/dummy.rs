@@ -13,7 +13,7 @@ use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Container, Kind, KindDescriptor, KindTag, PartSpec, StoreyLinkRef, Vertical, VerticalLink, plan_bounds_of, vertical,
+    Container, Kind, KindDescriptor, KindPart, KindTag, PartSpec, StoreyLinkRef, Vertical, VerticalLink, plan_bounds_of, vertical,
 };
 use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunction, TopLink};
 use crate::fields::FieldSpec;
@@ -24,6 +24,39 @@ use crate::project::Project;
 use crate::storey::StoreyList;
 use crate::transform::{PlanTransform, TransformError};
 use crate::validate;
+
+/// The test kind's selectable parts (SEL-008): one variant per part
+/// category SEL-008 names for compound elements, with the addressing the
+/// real kinds are to use, plus the skins of a layered wall. They prove that
+/// every part category is expressible before stairs, railings, curtain
+/// walls, segmented members and free-form solids exist. Every index refers
+/// to the element's parametric definition, never to its tessellation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DummyPart {
+    /// Segment `index` of a segmented beam or column, in the part role
+    /// `role` (for example core or cladding, numbered by the kind).
+    Segment { index: u32, role: u16 },
+    /// A face of a free-form solid, by its stable face id.
+    Face(u32),
+    /// An edge of a free-form solid, by its stable half-edge id.
+    Edge(u32),
+    /// A vertex of a free-form solid, by its stable vertex id.
+    Vertex(u32),
+    /// The frame at grid position (`u`, `v`) of a curtain wall.
+    Frame { u: u16, v: u16 },
+    /// The panel at grid position (`u`, `v`) of a curtain wall.
+    Panel { u: u16, v: u16 },
+    /// Step `index` of flight `flight` of a stair.
+    Step { flight: u16, index: u16 },
+    /// Skin `index` from the exterior face, as a layered wall's.
+    Skin { index: u16 },
+}
+
+impl From<DummyPart> for KindPart {
+    fn from(part: DummyPart) -> Self {
+        KindPart::Dummy(part)
+    }
+}
 
 /// A box over the plan rectangle from `origin` to `origin + size`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,6 +178,8 @@ impl Kind for Dummy {
         template_defaults: None,
         fields: &FIELDS,
     };
+
+    type Part = DummyPart;
 
     fn material(&self) -> Option<MaterialId> {
         self.material

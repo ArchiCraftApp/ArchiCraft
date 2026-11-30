@@ -10,7 +10,7 @@
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
-use super::{Kind, KindDescriptor, KindTag, plan_bounds_of};
+use super::{Kind, KindDescriptor, KindTag, NoPart, plan_bounds_of};
 use crate::drafting_view::{DraftingView, zero_height_extent};
 use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunction};
 use crate::fields::{self, FieldSpec, FieldType, FieldValue, OptionLabel, Section};
@@ -196,6 +196,8 @@ impl Kind for Text {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
     };
+
+    type Part = NoPart;
 
     fn text_style(&self) -> Option<TextStyleId> {
         Some(self.style)

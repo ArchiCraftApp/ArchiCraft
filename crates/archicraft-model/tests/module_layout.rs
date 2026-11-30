@@ -365,3 +365,85 @@ fn the_scan_for_the_column_kind_skips_the_ifc_class_and_longer_names() {
         assert!(!names_the_column_kind(line), "{line}");
     }
 }
+
+/// The code of `line` before a `//` comment, doc comments included.
+fn code_of(line: &str) -> &str {
+    line.split("//").next().unwrap_or_default()
+}
+
+/// Whether `line` names a kind in code: `Wall`, `Slab` or `Dummy`, or their
+/// lower-case module names, as whole words split at underscores, outside
+/// comments.
+fn names_a_kind(line: &str) -> bool {
+    code_of(line)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| ["Wall", "Slab", "Dummy", "wall", "slab", "dummy"].contains(&word))
+}
+
+/// SEL-008: selectable parts are registered per kind. Each kind declares
+/// its parts as its `Kind::Part` type in its own module, and the `kinds!`
+/// macro wraps them in `KindPart`. So outside `#[cfg(test)]` items the test
+/// kind's part type `DummyPart` and its part role strings (`"Part_…"`)
+/// occur only in `kinds/dummy.rs` (its line in `kinds/mod.rs` stays the one
+/// that names the kind, `the_test_kinds_are_named_only_in_their_modules`),
+/// and `selection.rs` names no kind at all outside comments: a later
+/// compound kind adds its parts without touching the selection code.
+#[test]
+fn parts_are_registered_per_kind() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&root, &root, &mut files);
+    let names_the_parts = |line: &str| {
+        let code = code_of(line);
+        code.contains("DummyPart") || code.contains("\"Part_")
+    };
+    for file in &files {
+        let code = without_test_items(&source(file));
+        let lines: Vec<(usize, &str)> = code
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| names_the_parts(line))
+            .map(|(n, line)| (n + 1, line))
+            .collect();
+        if file == "kinds/dummy.rs" {
+            assert!(
+                lines.iter().any(|(_, l)| l.contains("DummyPart")) && lines.iter().any(|(_, l)| l.contains("\"Part_")),
+                "{file} registers the test kind's parts and roles: {lines:?}"
+            );
+        } else {
+            assert!(lines.is_empty(), "{file}: {lines:?}");
+        }
+    }
+
+    let selection = source("selection.rs");
+    let kinds: Vec<(usize, &str)> = selection
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| names_a_kind(line))
+        .map(|(n, line)| (n + 1, line))
+        .collect();
+    assert!(kinds.is_empty(), "selection.rs names a kind: {kinds:?}");
+}
+
+/// The scan for kind names in the selection code finds them in code, also
+/// inside accessors, but not in comments or longer words.
+#[test]
+fn the_scan_for_kind_names_skips_comments_and_longer_words() {
+    for line in [
+        "KindPart::Wall(p)",
+        "e.as_slab()",
+        "use crate::kinds::Dummy;",
+        "x.dummy",
+    ] {
+        assert!(names_a_kind(line), "{line}");
+    }
+    for line in [
+        "/// A wall's start and end",
+        "let n = 0; // see Slab",
+        "Walls",
+        "slabs",
+        "DummyPart",
+    ] {
+        assert!(!names_a_kind(line), "{line}");
+    }
+}

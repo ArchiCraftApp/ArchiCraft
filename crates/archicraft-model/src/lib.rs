@@ -23,6 +23,7 @@ pub mod profile;
 pub mod project;
 pub mod relations;
 pub mod samples;
+pub mod selection;
 pub mod storey;
 pub mod template;
 #[cfg(feature = "test-kinds")]
@@ -46,13 +47,16 @@ pub use ids::{
     BuildingId, ElementId, GroupId, LayerId, MaterialId, ProfileId, ProjectId, RelationId, SiteId, StoreyId,
     TextStyleId, ViewId,
 };
-pub use kinds::{BoundarySource, PlanMeasure, ReferenceLine, Slab, SlabReference, Space, Text, Wall};
+pub use kinds::{
+    BoundarySource, KindPart, PlanMeasure, ReferenceLine, Slab, SlabPart, SlabReference, Space, Text, Wall, WallPart,
+};
 pub use layer::Layer;
 pub use material::{CutFill, FillPattern, Material, MaterialCategory, Rgb};
 pub use message::{Arg, Message};
 pub use profile::{ParametricShape, Profile, ProfileDimension, ProfileRegion, ProfileShape, ProfileUsage};
 pub use project::{IntegrityProblem, PlanGrid, Project, ProjectInfo, ProjectSettings};
 pub use relations::{Relation, RelationStore, StoreyRole};
+pub use selection::{EditMode, PartRef, SelItem, Selection};
 pub use storey::{Storey, StoreyList};
 pub use text::{AnchorPos, TextAlign, TextStyle};
 pub use tolerance::{ANGLE_TOLERANCE, JOIN_TOLERANCE, MODEL_TOLERANCE};

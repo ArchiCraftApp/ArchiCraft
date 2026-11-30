@@ -3,7 +3,7 @@
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
-use super::{Kind, KindDescriptor, KindTag, PlanMeasure, transform_outline};
+use super::{Kind, KindDescriptor, KindPart, KindTag, PlanMeasure, transform_outline};
 use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunction};
 use crate::fields::{self, FieldSpec, FieldType, FieldValue, Section};
 use crate::ids::{MaterialId, StoreyId};
@@ -48,6 +48,19 @@ impl SlabReference {
             "bottom" => Some(SlabReference::Bottom),
             _ => None,
         }
+    }
+}
+
+/// The slab's own selectable parts (SEL-008). None yet: a slab's parts are
+/// the nodes and edges of its outline, which
+/// [`PartRef`](crate::selection::PartRef) addresses for every kind; later
+/// slab parts, such as its layers, become variants here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlabPart {}
+
+impl From<SlabPart> for KindPart {
+    fn from(part: SlabPart) -> Self {
+        KindPart::Slab(part)
     }
 }
 
@@ -175,6 +188,8 @@ impl Kind for Slab {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
     };
+
+    type Part = SlabPart;
 
     fn material(&self) -> Option<MaterialId> {
         Some(self.material)

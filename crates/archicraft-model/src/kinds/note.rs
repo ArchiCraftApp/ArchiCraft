@@ -9,7 +9,7 @@
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
-use super::{Kind, KindDescriptor, KindTag, plan_bounds_of};
+use super::{Kind, KindDescriptor, KindTag, NoPart, plan_bounds_of};
 use crate::drafting_view::{DraftingView, zero_height_extent};
 use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunction};
 use crate::fields::{self, FieldSpec, FieldType, FieldValue, Section};
@@ -122,6 +122,8 @@ impl Kind for Note {
         template_defaults: None,
         fields: FIELDS,
     };
+
+    type Part = NoPart;
 
     /// The point must be within the model's range, and the view must be the
     /// plan view of the home storey (ANN-002).
