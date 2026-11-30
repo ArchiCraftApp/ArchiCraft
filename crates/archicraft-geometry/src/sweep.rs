@@ -155,10 +155,13 @@ pub fn frame_for_beam(start: DVec3, end: DVec3, roll: f64) -> Result<MemberFrame
 /// * `geometry-end-cut-parallel` when a plane meets the axis at less than
 ///   [`MIN_CUT_ANGLE_DEG`];
 /// * `geometry-member-axis-undefined` when the frame is not
-///   [valid](MemberFrame::is_valid) or a plane is not finite or has a zero
-///   normal;
+///   [valid](MemberFrame::is_valid), a plane is not finite or has a zero
+///   normal, or, at any point of the section, the length between the planes
+///   or a swept point is not finite: finite input near the limits of `f64`
+///   that overflows;
 ///
-/// and the [`triangulate`] error of a region that is no valid polygon.
+/// and the [`triangulate`] error of a region that is no valid polygon,
+/// which comes first.
 pub fn sweep(
     section: &Section,
     frame: &MemberFrame,
@@ -235,6 +238,10 @@ fn sweep_region(
     let loops: Vec<SectionLoop> = std::iter::once(oriented(&region.outer, true))
         .chain(region.holes.iter().map(|h| oriented(h, false)))
         .collect();
+    // Triangulated first, so that a section point that is not finite gets
+    // the polygon's error rather than one of the placement's below.
+    let holes: Vec<Vec<DVec2>> = loops[1..].iter().map(|h| h.points.clone()).collect();
+    let triangles = triangulate(&loops[0].points, &holes)?;
     // Per loop and point: its images on the start and the end plane.
     let mut columns: Vec<Vec<[DVec3; 2]>> = Vec::with_capacity(loops.len());
     for ring in &loops {
@@ -242,17 +249,21 @@ fn sweep_region(
         for &p in &ring.points {
             let (s0, s1) = (start.at(p), end.at(p));
             let length = s1 - s0;
-            if length.is_nan() || length < MIN_HEIGHT {
+            let ends = [frame.point(p, s0), frame.point(p, s1)];
+            // Finite planes and frames near the limits of f64 can still
+            // overflow here.
+            if !(length.is_finite() && ends.iter().all(|e| e.is_finite())) {
+                return Err(axis_undefined());
+            }
+            if length < MIN_HEIGHT {
                 return Err(GeometryError::InvalidExtent(
                     Message::new("geometry-end-cuts-cross").length("min", MIN_HEIGHT),
                 ));
             }
-            images.push([frame.point(p, s0), frame.point(p, s1)]);
+            images.push(ends);
         }
         columns.push(images);
     }
-    let holes: Vec<Vec<DVec2>> = loops[1..].iter().map(|h| h.points.clone()).collect();
-    let triangles = triangulate(&loops[0].points, &holes)?;
 
     // The frame is right-handed, so a counter-clockwise triangle of the
     // section faces along the axis on either plane: out of the end face,
@@ -843,6 +854,66 @@ mod tests {
         };
         let mesh = body(&section, &good, &a, &scaled);
         assert!((mesh.signed_volume() - 0.27).abs() < 1e-9);
+    }
+
+    /// COL-003, BEA-002: finite placements near the limits of f64 whose
+    /// length between the cut planes, or whose swept points, overflow are
+    /// errors, never meshes with points that are not finite and never a
+    /// panic; a long member that stays finite still sweeps.
+    #[test]
+    fn placements_that_overflow_are_errors() {
+        let section = section(SQUARE);
+        let undefined = |frame: &MemberFrame, start: &CutPlane, end: &CutPlane| {
+            let message = extent_error(sweep(&section, frame, start, end));
+            assert_eq!(message.key(), "geometry-member-axis-undefined", "{start:?} {end:?}");
+        };
+        let square = |at: DVec3| CutPlane {
+            point: at,
+            normal: DVec3::Z,
+        };
+
+        // The origin and a plane point 2e308 apart along the axis: the
+        // length between the planes is infinite either way round.
+        let low = frame_for_column(DVec3::new(0.0, 0.0, -1e308), 0.0);
+        let high = square(DVec3::new(0.0, 0.0, 1e308));
+        assert!((high.point - low.origin).z.is_infinite());
+        undefined(&low, &square(low.origin), &high);
+        undefined(&low, &high, &square(low.origin));
+
+        // 2e308 apart across the axis: the depth of a square cut is NaN.
+        let left = frame_for_column(DVec3::new(-1e308, 0.0, 0.0), 0.0);
+        let right = square(DVec3::new(1e308, 0.0, 3.0));
+        undefined(&left, &square(left.origin), &right);
+
+        // A finite length of 1e308 whose end points lie beyond f64::MAX.
+        let top = frame_for_column(DVec3::new(0.0, 0.0, 1.5e308), 0.0);
+        let tilted = CutPlane {
+            point: top.origin + DVec3::new(1e308, 0.0, 0.0),
+            normal: DVec3::new(1.0, 0.0, 1.0),
+        };
+        let depth = tilted.normal.dot(tilted.point - top.origin) / tilted.normal.dot(top.axis);
+        assert_eq!(depth, 1e308);
+        assert!((top.origin + top.axis * depth).z.is_infinite());
+        undefined(&top, &square(top.origin), &tilted);
+
+        // A section point that is not finite keeps the error of its
+        // polygon.
+        let mut broken = section.clone();
+        broken.regions[0].outer.points[0] = DVec2::NAN;
+        let (a, b) = square_cuts(&low, 0.0, 3.0);
+        assert!(matches!(
+            sweep(&broken, &low, &a, &b),
+            Err(GeometryError::InvalidPolygon(m)) if m.key() == "geometry-polygon-not-finite"
+        ));
+
+        // Only what overflows is an error: a member 2e307 long, from -1e307
+        // to 1e307, is swept with finite points.
+        let long = frame_for_column(DVec3::new(0.0, 0.0, -1e307), 0.0);
+        let (a, b) = (square(long.origin), square(DVec3::new(0.0, 0.0, 1e307)));
+        let swept = sweep(&section, &long, &a, &b).unwrap();
+        assert!(swept[0].mesh.points.iter().all(|p| p.is_finite()));
+        let (lo, hi) = swept[0].mesh.bounds().unwrap();
+        assert_eq!((lo.z, hi.z), (-1e307, 1e307));
     }
 
     /// Several regions give one mesh each, in the section's order, with
