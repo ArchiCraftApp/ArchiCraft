@@ -4,7 +4,7 @@ use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Kind, KindDescriptor, KindTag, PlanMeasure, StoreyLinkRef, Vertical, VerticalLink, plan_bounds_of, vertical,
+    Kind, KindDescriptor, KindPart, KindTag, PlanMeasure, StoreyLinkRef, Vertical, VerticalLink, plan_bounds_of, vertical,
 };
 use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunction, TopLink};
 use crate::fields::{self, FieldSpec, FieldType, FieldValue, Section};
@@ -90,6 +90,21 @@ impl ReferenceLine {
             ReferenceLine::Center => ReferenceLine::Inside,
             ReferenceLine::Inside | ReferenceLine::Custom(_) => ReferenceLine::Outside,
         }
+    }
+}
+
+/// The wall's own selectable parts (SEL-008), beside its start and end,
+/// which are nodes 0 and 1 of [`PartRef`](crate::selection::PartRef)'s ring 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WallPart {
+    /// Skin `index` of the wall's skins counted from the exterior face; a
+    /// wall without a layer structure has the one skin 0.
+    Skin { index: u16 },
+}
+
+impl From<WallPart> for KindPart {
+    fn from(part: WallPart) -> Self {
+        KindPart::Wall(part)
     }
 }
 
@@ -279,6 +294,8 @@ impl Kind for Wall {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
     };
+
+    type Part = WallPart;
 
     fn material(&self) -> Option<MaterialId> {
         Some(self.material)

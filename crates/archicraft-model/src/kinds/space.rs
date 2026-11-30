@@ -12,7 +12,7 @@ use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Kind, KindDescriptor, KindTag, PlanMeasure, StoreyLinkRef, Vertical, VerticalLink, transform_outline, vertical,
+    Kind, KindDescriptor, KindTag, NoPart, PlanMeasure, StoreyLinkRef, Vertical, VerticalLink, transform_outline, vertical,
 };
 use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunction, TopLink};
 use crate::fields::{FieldSpec, FieldType, FieldValue, Section};
@@ -201,6 +201,8 @@ impl Kind for Space {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
     };
+
+    type Part = NoPart;
 
     /// Normalises the boundary (EDT-018); a positive height is checked
     /// against the storeys by [`validate::validate_element`].

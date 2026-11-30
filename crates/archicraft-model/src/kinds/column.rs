@@ -28,7 +28,7 @@ use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
 use super::member::{Anchor, CrossSection};
-use super::{Kind, KindDescriptor, KindTag, StoreyLinkRef, Vertical, VerticalLink, plan_bounds_of, vertical};
+use super::{Kind, KindDescriptor, KindTag, NoPart, StoreyLinkRef, Vertical, VerticalLink, plan_bounds_of, vertical};
 use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunction, TopLink};
 use crate::fields::{self, FieldSpec, FieldType, FieldValue, OptionLabel, Section};
 use crate::ids::{ElementId, MaterialId, ProfileId, StoreyId};
@@ -548,6 +548,8 @@ impl Kind for Column {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
     };
+
+    type Part = NoPart;
 
     fn material(&self) -> Option<MaterialId> {
         Some(self.material)

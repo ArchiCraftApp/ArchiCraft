@@ -1354,10 +1354,10 @@
       "id": "SEL-008",
       "priority": "M",
       "section": "4.7",
-      "status": "missing",
-      "remaining_effort": "XL",
+      "status": "partial",
+      "remaining_effort": "L",
       "evidence": "",
-      "gap": "Whole requirement: edit mode for compound elements with selectable parts; no compound element kinds exist and the selection model has no sub-element addressing.",
+      "gap": "The model has the part addressing and edit-mode state (PartRef with KindPart registered per kind as Kind::Part, Selection with EditMode; crates/archicraft-model/src/selection.rs), but the kinds do not yet report, label, place or outline their parts (Kind part hooks, archicraft-e74t.2); no edit mode in the UI (archicraft-x9q7) and the workspace selection is not on Selection yet (archicraft-ijnd); no compound element kinds exist.",
       "depends_on": []
     },
     {

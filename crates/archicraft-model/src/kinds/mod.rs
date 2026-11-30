@@ -54,11 +54,11 @@ pub(crate) use vertical::FIELD_KEYS as VERTICAL_FIELD_KEYS;
 
 pub use self::column::{ColumnCut, MAX_CUT_ANGLE_DEG};
 pub use self::member::{Anchor, CrossSection};
-pub use self::slab::SlabReference;
+pub use self::slab::{SlabPart, SlabReference};
 pub use self::space::BoundarySource;
 pub(crate) use self::vertical::Vertical;
 pub use self::vertical::VerticalLink;
-pub use self::wall::ReferenceLine;
+pub use self::wall::{ReferenceLine, WallPart};
 
 /// The plan measure of an element, a read-only value the properties panel
 /// shows beside its volume (MEA-003): a wall's length along its reference
@@ -155,6 +155,11 @@ pub struct PartSpec {
     pub label: String,
 }
 
+/// The [`Kind::Part`] of a kind without kind-specific selectable parts
+/// (SEL-008): it has no values, so its [`KindPart`] variant never occurs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NoPart {}
+
 /// The spatial node an element is placed under (Table 5-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Container {
@@ -172,6 +177,14 @@ pub enum Container {
 /// before it is applied.
 pub trait Kind: Sized {
     const DESCRIPTOR: KindDescriptor;
+
+    /// The kind's own selectable parts, beyond the outline nodes and edges
+    /// every kind shares (SEL-008): a variant of [`KindPart`] wraps it, so a
+    /// compound kind registers its parts here, in its own module, and the
+    /// selection code stays unchanged. [`NoPart`] for a kind without any.
+    /// Parts address the parametric definition, never the tessellation
+    /// ([`PartRef`](crate::selection::PartRef)).
+    type Part: Copy + std::fmt::Debug + Eq + std::hash::Hash + Serialize + for<'de> Deserialize<'de>;
 
     /// The element's (main) material, or `None` for a kind that is not
     /// built of a material, like a space (SPC-001) or a text (ANN-007).
@@ -356,6 +369,26 @@ macro_rules! kinds {
         #[non_exhaustive]
         pub enum ElementKind {
             $($(#[$meta])* $Payload($Payload),)+
+        }
+
+        /// A kind-specific selectable part of an element (SEL-008): one
+        /// variant per kind, wrapping the kind's [`Kind::Part`], so that
+        /// [`PartRef`](crate::selection::PartRef) reaches the parts of every
+        /// kind without naming any. Kinds without such parts wrap
+        /// [`NoPart`], whose variant never occurs.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[non_exhaustive]
+        pub enum KindPart {
+            $($(#[$meta])* $Payload(<$Payload as Kind>::Part),)+
+        }
+
+        impl KindPart {
+            /// The kind the part belongs to.
+            pub fn kind(&self) -> KindTag {
+                match self {
+                    $($(#[$meta])* KindPart::$Payload(_) => KindTag::$Payload,)+
+                }
+            }
         }
 
         /// An element kind without its parameters: the tool that creates
