@@ -50,8 +50,10 @@
 //! ([`crate::validate::parse_raw`]); the reader parses the attributes it
 //! reads, element by element, and drops each tree once the element is read
 //! (NFR-SEC-003); a storey's annotation entries are one attribute, read as
-//! one tree. It never reads the `usd::` geometry, which is evaluated
-//! again from the parameters (IFX-010).
+//! one tree. Of each it parses only the members its own declarations name
+//! and skips the others unread ([`super::shape`]), so a member that a
+//! crafted file adds costs no tree. It never reads the `usd::` geometry,
+//! which is evaluated again from the parameters (IFX-010).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -84,6 +86,7 @@ use uuid::Uuid;
 use super::kinds::{self, Codec, ReadContext, annotations};
 use super::migrate::{self, Migration, MigrationReport};
 use super::schema::{self, FORMAT_VERSION};
+use super::shape;
 use super::writer::IFCX_VERSION;
 use super::{profiles, relations};
 use crate::container::{AttributeValue, IfcxFile};
@@ -333,21 +336,24 @@ fn predefined_type(map: &Object, kind: KindTag, class: IfcClass, report: &mut Re
     }
 }
 
-/// The attribute `id` of `node` as a tree, parsed if it is raw text. `None`
-/// when it is absent, or when it cannot be parsed, which validation reports.
+/// The attribute `id` of `node` as a tree. Raw text is parsed with the
+/// attribute's [`Shape`](shape::Shape), so that the members the reader does not read are
+/// skipped without a tree of them (NFR-SEC-003). `None` when it is absent,
+/// or when it cannot be parsed, which validation reports.
 pub(crate) fn attribute<'n, A: AttributeValue>(node: &'n FlatNode<A>, id: &str) -> Option<Cow<'n, Value>> {
-    node.attributes.get(id)?.value().ok()
+    let value = node.attributes.get(id)?;
+    match value.raw().zip(shape::of_attribute(id)) {
+        Some((raw, shape)) => shape.read(raw).ok().map(Cow::Owned),
+        None => value.value().ok(),
+    }
 }
 
 fn class_code<A: AttributeValue>(node: &FlatNode<A>) -> Option<String> {
-    attribute(node, "bsi::ifc::class")?
-        .get("code")?
-        .as_str()
-        .map(str::to_owned)
+    attribute(node, schema::CLASS)?.get("code")?.as_str().map(str::to_owned)
 }
 
 fn name<A: AttributeValue>(node: &FlatNode<A>) -> Option<String> {
-    attribute(node, "bsi::ifc::prop::Name")?.as_str().map(str::to_owned)
+    attribute(node, schema::NAME)?.as_str().map(str::to_owned)
 }
 
 fn node_uuid(path: &str, report: &mut Report<'_>) -> Uuid {
@@ -1459,7 +1465,7 @@ fn read_migrated<A: AttributeValue>(
     let mut root_report = Report::new(&mut problems, root_path, Message::new("ifcx-record-project"));
     let project_id = ProjectId::from_uuid(node_uuid(root_path, &mut root_report));
     data.info.name = name(root).unwrap_or_else(|| "Untitled project".into());
-    data.info.description = attribute(root, "bsi::ifc::prop::Description")
+    data.info.description = attribute(root, schema::DESCRIPTION)
         .as_deref()
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -1669,6 +1675,129 @@ mod tests {
         map.insert("ifcClass".into(), json!(slot.ifc_class.code()));
         map.insert("parameters".into(), Value::Object(parameters));
         map
+    }
+
+    /// Every committed IFCX file but the fuzz regressions, with its name:
+    /// the golden files, the corrupt fixtures and the files of earlier
+    /// formats; with `fuzzed`, the fuzz regressions too.
+    fn committed_files(fuzzed: bool) -> Vec<(String, Vec<u8>)> {
+        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let dirs = ["golden", "corrupt", "formats", "fuzz-regressions"];
+        let mut files = Vec::new();
+        for dir in &dirs[..if fuzzed { 4 } else { 3 }] {
+            for entry in std::fs::read_dir(tests.join(dir)).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|e| e == "ifcx") {
+                    let name = format!("{dir}/{}", path.file_name().unwrap().to_string_lossy());
+                    files.push((name, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        assert!(files.len() > 25, "{}", files.len());
+        files
+    }
+
+    /// Reads `bytes` as opening does, with raw attribute values, and as a
+    /// tree, asserts the same outcome and returns it: the same problems, or
+    /// the same rejection, and the same project, unless reading gives the
+    /// project new identities, as for a path that is no UUID. `None` for
+    /// bytes that do not parse.
+    #[track_caller]
+    fn read_alike(bytes: &[u8], name: &str) -> Option<Result<ReadOutcome, Problem>> {
+        let tree = validate::parse(bytes).ok()?;
+        let raw = validate::parse_raw(bytes).unwrap();
+        let from_raw = super::read(&raw);
+        let from_tree = read_with(&tree, migrate::MIGRATIONS, FORMAT_VERSION);
+        match (&from_raw, &from_tree) {
+            (Ok(raw_outcome), Ok(tree_outcome)) => {
+                assert_eq!(raw_outcome.problems, tree_outcome.problems, "{name}");
+                assert_eq!(raw_outcome.migrated, tree_outcome.migrated, "{name}");
+                assert_eq!(raw_outcome.newer_format, tree_outcome.newer_format, "{name}");
+                if super::read(&raw).is_ok_and(|again| again.project == raw_outcome.project) {
+                    assert_eq!(raw_outcome.project, tree_outcome.project, "{name}");
+                }
+            }
+            (Err(raw_problem), Err(tree_problem)) => assert_eq!(raw_problem, tree_problem, "{name}"),
+            _ => panic!("{name}: read raw {from_raw:?}, as a tree {from_tree:?}"),
+        }
+        Some(from_raw)
+    }
+
+    /// NFR-SEC-003, PRJ-008: every committed file, damaged ones included,
+    /// reads the same with raw attribute values, of which the reader parses
+    /// only the members it reads (archicraft-rvz9c), as from the whole
+    /// trees: the reports of every corrupt fixture are those of the trees.
+    #[test]
+    fn every_committed_file_reads_alike_raw_and_as_a_tree() {
+        let mut read = 0;
+        for (name, bytes) in committed_files(true) {
+            read += usize::from(read_alike(&bytes, &name).is_some());
+        }
+        assert!(read > 30, "{read}");
+    }
+
+    /// `bytes` with a member that no schema declares, `unread`, added to
+    /// every object in every attribute the reader reads, but the tool
+    /// defaults themselves, whose members the reader names.
+    fn with_unread_members(bytes: &[u8]) -> Vec<u8> {
+        fn add(value: &mut Value, names_members: bool) {
+            match value {
+                Value::Object(members) => {
+                    for (key, member) in members.iter_mut() {
+                        add(member, key == "toolDefaults");
+                    }
+                    if !names_members {
+                        let unread = json!({"list": [1, "two", {"three": [3.5, null]}], "flag": true});
+                        members.insert("unread".into(), unread);
+                    }
+                }
+                Value::Array(items) => items.iter_mut().for_each(|item| add(item, false)),
+                _ => {}
+            }
+        }
+        let mut file: Value = serde_json::from_slice(bytes).unwrap();
+        for node in file["data"].as_array_mut().unwrap() {
+            let Some(attributes) = node.get_mut("attributes").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (id, value) in attributes.iter_mut() {
+                if shape::of_attribute(id).is_some() {
+                    add(value, false);
+                }
+            }
+        }
+        serde_json::to_vec(&file).unwrap()
+    }
+
+    /// NFR-SEC-003, PRJ-008: members that the reader does not read, added
+    /// at every depth of every attribute it reads, change nothing: each
+    /// committed file but the fuzz regressions reads with them as without
+    /// them, raw as from the trees, which hold the members.
+    #[test]
+    fn members_the_reader_does_not_read_change_nothing() {
+        let mut compared = 0;
+        for (name, bytes) in committed_files(false) {
+            let Some(plain) = read_alike(&bytes, &name) else {
+                continue;
+            };
+            let with_unread = with_unread_members(&bytes);
+            assert_ne!(with_unread, bytes, "{name}");
+            let outcome = read_alike(&with_unread, &name).unwrap();
+            match (plain, outcome) {
+                (Ok(plain), Ok(outcome)) => {
+                    assert_eq!(outcome.problems, plain.problems, "{name}");
+                    if super::read(&validate::parse_raw(&bytes).unwrap())
+                        .is_ok_and(|again| again.project == plain.project)
+                    {
+                        assert_eq!(outcome.project, plain.project, "{name}");
+                    }
+                }
+                (plain, outcome) => assert_eq!(plain.err(), outcome.err(), "{name}"),
+            }
+            compared += 1;
+        }
+        assert!(compared > 25, "{compared}");
     }
 
     fn read(map: &Object, default: &DefaultsSlot, p: &Project, problems: &mut Vec<Problem>) -> DefaultsSlot {

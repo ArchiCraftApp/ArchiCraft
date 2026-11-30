@@ -704,8 +704,15 @@ bound holds as well for the frozen file of format 1 with such a mesh (`memory la
 mesh-format-1`), which opening migrates with every step: a migration parses only the attributes
 its steps change, the project among them, and keeps the others raw text (archicraft-uvi9j), so
 it loads in 0.6 MB beyond its bytes, where the tree of the whole file that the migration built
-before took 546 MB. A slab attribute is still read as a tree before the point limit rejects it
-(archicraft-k9w2.2).
+before took 546 MB. It holds too for the golden file whose first wall's attribute, or the
+project, has a member that no schema declares, such a mesh (`memory large <file> unread-wall`,
+`unread-project`; the test adds a third in a material record): the reader parses only the
+members its own declarations name and skips the others unread (`alpha/shape.rs`,
+archicraft-rvz9c), so either loads in 0.8 MB beyond its bytes, where the tree of the whole
+attribute took 394 MB. A slab attribute is still read as a tree before the point limit rejects
+it (archicraft-k9w2.2), and so are the other lists the reader reads before their limits
+(archicraft-ad36e) and an older file's project, which its migration parses whole
+(archicraft-mdzp2).
 
 The reader's container parser, `validate::parse_raw`, accepts exactly the files that
 `validate::parse` accepts, which holds attribute values as trees, and rejects the others with
@@ -734,6 +741,12 @@ reader and `ifcx/load/tiled_shell` 15 % less.
 | 2026-10-28 | same | `load` | 52.7 MB | 62 MB (0 MB) | 157 MB |
 | 2026-10-28 | `848e9e6` with archicraft-k9w2.1 | `load` of the large mesh | 22.5 MB | 23 MB (0 MB) | 27 MB |
 | 2026-10-28 | same | `load` | 52.7 MB | 62 MB (0 MB) | 152 MB |
+| 2026-11-30 | `24cd0be` (main) | `load` of the unread wall member | 22.5 MB | 417 MB (0 MB) | 281 MB |
+| 2026-11-30 | same | `load` of the unread project member | 22.5 MB | 417 MB (0 MB) | 281 MB |
+| 2026-11-30 | same | `load` | 52.7 MB | 62 MB (0 MB) | 148 MB |
+| 2026-11-30 | `e8a31e4` with archicraft-rvz9c | `load` of the unread wall member | 22.5 MB | 23 MB (0 MB) | 27 MB |
+| 2026-11-30 | same | `load` of the unread project member | 22.5 MB | 23 MB (0 MB) | 27 MB |
+| 2026-11-30 | same | `load` | 52.7 MB | 62 MB (0 MB) | 147 MB |
 
 All on macOS 27 on Apple silicon (16 cores), release builds. Both `save` commands open the
 3.3 MB input first (peak heap 244 MB with the tree reader, 11 MB with archicraft-4rrc.2) and
@@ -744,7 +757,9 @@ The peak heap counts both blocks of a moving reallocation, so it can exceed the 
 reader adds 9 MB. Opening takes 3.2 s instead of 3.4 s. Checking attributes without trees
 (archicraft-k9w2.1) leaves the 52.7 MB file at 62 MB: the tree of one slab mesh of 999 points
 was smaller than what the reader holds at its peak there. Opening the large mesh takes 0.10 s
-instead of 0.14 s (fastest of three runs each, on a host busy with other work). `ifcx/load`
+instead of 0.14 s (fastest of three runs each, on a host busy with other work). Skipping the
+members the reader does not read (archicraft-rvz9c) opens either unread member in 0.10 s instead
+of 0.16 s and leaves the 52.7 MB file at 0.57 s, as on `main` (three runs each). `ifcx/load`
 and `ifcx/validate` stayed within 5 % of `main`: the fastest sample of four interleaved runs
 per side differed by +0.4 % (`load/two_storey_shell`), −14 % (`load/tiled_shell`), +1.4 %
 (`validate/two_storey_shell`) and −3 % (`validate/tiled_shell`), at a load average of 30 to 70

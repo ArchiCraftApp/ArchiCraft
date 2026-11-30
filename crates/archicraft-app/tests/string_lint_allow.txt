@@ -86,6 +86,7 @@ crates/archicraft-ifcx/src/validate.rs::SyntaxKeyVisitor::expecting | "a string 
 crates/archicraft-ifcx/src/validate.rs::SyntaxKeyVisitor::visit_str | "a serde_json token as a key" | serde error inside the JSON parser's error, passed on as the detail of ifcx-file-invalid
 crates/archicraft-ifcx/src/container.rs::Key::deserialize | "a string key" | serde expectation inside the JSON parser's error, as serde_json names it for a Value, passed on as the detail of ifcx-file-invalid or ifcx-detail
 crates/archicraft-ifcx/src/container.rs::read_raw_value_token::Text::deserialize | "raw value" | serde expectation inside the JSON parser's error, as serde_json names it for a Value, passed on as the detail of ifcx-file-invalid or ifcx-detail
+crates/archicraft-ifcx/src/alpha/shape.rs::Read::expecting | "any valid JSON value" | serde expectation inside the JSON parser's error, as serde_json names it for a Value; the reader drops the error, which validation reports as ifcx-detail
 crates/archicraft-ifcx/src/container.rs::Skip::expecting | "any valid JSON value" | serde expectation inside the JSON parser's error, as serde_json names it for a Value, passed on as the detail of ifcx-file-invalid or ifcx-detail
 crates/archicraft-ifcx/src/validate/stream.rs::Check::expecting | "any valid JSON value" | serde expectation inside the JSON parser's error, as serde_json names it for a Value, passed on as the detail of ifcx-detail
 

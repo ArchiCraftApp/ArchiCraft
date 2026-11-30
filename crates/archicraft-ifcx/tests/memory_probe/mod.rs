@@ -118,16 +118,35 @@ fn helix(count: usize) -> impl Iterator<Item = [f64; 3]> {
     })
 }
 
-/// `file` with its first body mesh (`usd::usdgeom::mesh`) replaced by one of
-/// `points` points and as many triangles, valid against its schema: an
-/// attribute of about 50 bytes of text per point, whose JSON tree takes about
-/// 18 times its text.
-fn with_large_mesh(file: &[u8], points: usize) -> Vec<u8> {
+/// A body mesh of `points` points and as many triangles, valid against the
+/// schema of `usd::usdgeom::mesh`: about 50 bytes of text per point, whose
+/// JSON tree takes about 18 times its text.
+fn mesh(points: usize) -> Value {
     let indices: Vec<usize> = (0..points)
         .flat_map(|i| [i, (i + 1) % points, (i + 2) % points])
         .collect();
-    with_attribute(file, "usd::usdgeom::mesh", |mesh| {
-        *mesh = json!({ "points": helix(points).collect::<Vec<_>>(), "faceVertexIndices": indices });
+    json!({ "points": helix(points).collect::<Vec<_>>(), "faceVertexIndices": indices })
+}
+
+/// `file` with its first body mesh (`usd::usdgeom::mesh`) replaced by one of
+/// `points` points ([`mesh`]).
+fn with_large_mesh(file: &[u8], points: usize) -> Vec<u8> {
+    with_attribute(file, "usd::usdgeom::mesh", |value| *value = mesh(points))
+}
+
+/// The golden file `walls-and-slab.ifcx` with a member `unread` that no
+/// schema declares, a body mesh of `points` points ([`mesh`]), added to the
+/// object at the JSON pointer `pointer` in the first value of the attribute
+/// `id`, such as `""` for the value itself or `"/materials/0"` for the first
+/// material record of `archicraft::project`. Its schema allows the member,
+/// which nothing reads (archicraft-rvz9c).
+pub fn unread_member(id: &str, pointer: &str, points: usize) -> Vec<u8> {
+    with_attribute(WALLS_AND_SLAB, id, |value| {
+        let object = value
+            .pointer_mut(pointer)
+            .and_then(Value::as_object_mut)
+            .unwrap_or_else(|| panic!("no object at {pointer} in {id}"));
+        object.insert("unread".into(), mesh(points));
     })
 }
 
