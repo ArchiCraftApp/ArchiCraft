@@ -10,14 +10,16 @@ use std::collections::BTreeSet;
 use archicraft_app::i18n::{self, Localizer};
 use archicraft_model::drawing::ScaleError;
 use archicraft_model::fields::COMMON_FIELDS;
-use archicraft_model::kinds::{Anchor, CrossSection, KINDS};
+use archicraft_model::glam::DVec2;
+use archicraft_model::kinds::{Anchor, CrossSection, Dummy, KINDS};
 use archicraft_model::message::ALL_KEYS;
+use archicraft_model::template::default_metric_project;
 use archicraft_model::units::{
     AngleUnit, AreaUnit, LengthUnit, NumberFormat, ParseError, SlopeFormat, UnitSettings, VolumeUnit, format_length,
 };
 use archicraft_model::{
-    AnchorPos, IfcClass, KindTag, Message, ParametricShape, Position, PredefinedType, ProfileDimension, ReferenceLine,
-    SlabReference, StructuralFunction,
+    AnchorPos, ElementKind, IfcClass, KindTag, Message, ParametricShape, Position, PredefinedType, ProfileDimension,
+    ReferenceLine, SlabReference, StructuralFunction,
 };
 use catalogue_check::{assert_catalogue_matches, variables_of_pattern};
 use fluent_syntax::ast::Entry;
@@ -78,6 +80,7 @@ fn representatives() -> Vec<Message> {
     }
     messages.extend(error_representatives());
     messages.extend(label_representatives());
+    messages.extend(part_representatives());
     messages
 }
 
@@ -115,6 +118,41 @@ fn label_representatives() -> Vec<Message> {
             .iter()
             .map(ScaleError::message),
     );
+    messages
+}
+
+/// The labels of the selectable parts (SEL-008), as the kinds produce them:
+/// the nodes and edges of a slab's outline and hole, a wall's skin and the
+/// test kind's part of every category.
+fn part_representatives() -> Vec<Message> {
+    let project = default_metric_project();
+    let storey = project.storeys.ground();
+    let square = |low: DVec2| vec![low, low + DVec2::X, low + DVec2::ONE, low + DVec2::Y];
+    let slab = project.new_slab(
+        storey,
+        vec![
+            DVec2::ZERO,
+            DVec2::new(4.0, 0.0),
+            DVec2::splat(4.0),
+            DVec2::new(0.0, 4.0),
+        ],
+        vec![square(DVec2::splat(0.5))],
+        0,
+    );
+    let wall = project.new_wall(storey, DVec2::ZERO, DVec2::X, 0);
+    let dummy = ElementKind::from(Dummy {
+        parts: true,
+        ..Dummy::without_material(DVec2::ZERO, DVec2::ONE)
+    });
+    let mut messages = Vec::new();
+    for kind in [&slab.kind, &wall.kind, &dummy] {
+        for part in kind.part_refs() {
+            let label = kind.part_label(&part).unwrap();
+            if !messages.iter().any(|m: &Message| m.key() == label.key()) {
+                messages.push(label);
+            }
+        }
+    }
     messages
 }
 

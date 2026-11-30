@@ -13,10 +13,18 @@
 //! system (SRS Section 8). The macro generates, from the one list:
 //! [`ElementKind`] (the payload enum; serde variant names are the payload
 //! names), [`KindTag`] (the payload-free tag with [`KindTag::ALL`] and
-//! [`KindTag::descriptor`]), [`KINDS`], the `Element::as_<kind>()` accessors
-//! and the methods of [`ElementKind`] that delegate to the hooks. Both enums
-//! are `#[non_exhaustive]`: crates outside the model match them with a
-//! wildcard arm for kinds they have no specific code for.
+//! [`KindTag::descriptor`]), [`KindPart`] (the kinds' selectable parts, one
+//! variant wrapping each kind's [`Kind::Part`]), [`KINDS`], the
+//! `Element::as_<kind>()` accessors and the methods of [`ElementKind`] that
+//! delegate to the hooks. The three enums are `#[non_exhaustive]`: crates
+//! outside the model match them with a wildcard arm for kinds they have no
+//! specific code for.
+//!
+//! The part hooks ([`Kind::part_refs`] and the hooks after it) make an
+//! element's parts selectable in edit mode (SEL-008): every kind reports,
+//! names, places and outlines its own parts, so the selection code never
+//! names a kind. Polygon-based kinds answer them with their
+//! [`Outline`]'s nodes and edges.
 //!
 //! The base and top of vertical kinds is a shared [`VerticalLink`] (ELM-006),
 //! and plan moves, rotations and mirrors go through [`Kind::transform`].
@@ -44,6 +52,7 @@ use crate::message::Message;
 use crate::outline::Outline;
 use crate::profile::ProfileUsage;
 use crate::project::DefaultsSlot;
+use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
 use crate::transform::{PlanTransform, TransformError};
@@ -58,7 +67,7 @@ pub use self::slab::{SlabPart, SlabReference};
 pub use self::space::BoundarySource;
 pub(crate) use self::vertical::Vertical;
 pub use self::vertical::VerticalLink;
-pub use self::wall::{ReferenceLine, WallPart};
+pub use self::wall::{ReferenceLine, SkinBand, WallPart};
 
 /// The plan measure of an element, a read-only value the properties panel
 /// shows beside its volume (MEA-003): a wall's length along its reference
@@ -130,6 +139,10 @@ pub struct KindDescriptor {
     /// dialog show them, in display order (UI-002, UI-003, ELM-017);
     /// [`crate::fields::COMMON_FIELDS`] follow them.
     pub fields: &'static [FieldSpec],
+    /// The roles of the compound parts [`Kind::parts`] may declare, such as
+    /// `Part_1` (IFX-016); [`Kind::part_ref_for_role`] maps each to its
+    /// selectable part (SEL-008). Empty for a kind without compound parts.
+    pub part_roles: &'static [&'static str],
 }
 
 /// A link from an element to a specific storey by ID (ELM-006). Relative
@@ -312,8 +325,55 @@ pub trait Kind: Sized {
     }
 
     /// The parts of a compound element (IFX-016); empty for simple ones.
+    /// These are the IFC child parts written to files; the selectable parts
+    /// are [`Kind::part_refs`].
     fn parts(&self) -> Vec<PartSpec> {
         Vec::new()
+    }
+
+    /// The element's selectable parts (SEL-008) in a stable order, which the
+    /// kind documents; empty for a kind without parts. Every part listed
+    /// passes [`Kind::validate_part`] and has a label, an anchor and an
+    /// outline.
+    fn part_refs(&self) -> Vec<PartRef> {
+        Vec::new()
+    }
+
+    /// The selectable part a compound part of [`Kind::parts`] with the role
+    /// `role` (one of [`KindDescriptor::part_roles`]) stands for, so that a
+    /// hit on that part's body selects it (SEL-008). `None` by default.
+    fn part_ref_for_role(&self, _role: &str) -> Option<PartRef> {
+        None
+    }
+
+    /// The part's user-facing name (SEL-008, NFR-L10N-001), such as
+    /// "Node 3", "Edge 2 of hole 1" or "Skin 1"; `None` for a part the
+    /// element does not have.
+    fn part_label(&self, _part: &PartRef) -> Option<Message> {
+        None
+    }
+
+    /// The plan position of the part's handle and label (SEL-008); `None`
+    /// for a part the element does not have.
+    fn part_anchor(&self, _part: &PartRef) -> Option<DVec2> {
+        None
+    }
+
+    /// The part in plan, for highlighting and hit tests (SEL-008): one
+    /// point for a node, a polyline for an edge and a closed polygon,
+    /// without the first point repeated, for an area such as a skin; `None`
+    /// for a part the element does not have.
+    fn part_outline(&self, _part: &PartRef) -> Option<Vec<DVec2>> {
+        None
+    }
+
+    /// Whether the element has the part (SEL-008): `false` for an index out
+    /// of range and for a part of another kind, so that a selection drops
+    /// parts that an edit removed ([`Selection::retain_valid`]).
+    ///
+    /// [`Selection::retain_valid`]: crate::selection::Selection::retain_valid
+    fn validate_part(&self, part: &PartRef) -> bool {
+        self.part_refs().contains(part)
     }
 
     /// The spatial node the element is placed under (Table 5-1).
@@ -590,6 +650,64 @@ macro_rules! kinds {
             pub fn parts(&self) -> Vec<PartSpec> {
                 match self {
                     $($(#[$meta])* ElementKind::$Payload(k) => k.parts(),)+
+                }
+            }
+
+            /// See [`Kind::part_refs`].
+            pub fn part_refs(&self) -> Vec<PartRef> {
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.part_refs(),)+
+                }
+            }
+
+            /// See [`Kind::part_ref_for_role`].
+            pub fn part_ref_for_role(&self, role: &str) -> Option<PartRef> {
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.part_ref_for_role(role),)+
+                }
+            }
+
+            /// See [`Kind::validate_part`]: `false` for a part of another
+            /// kind, whatever the kind's hook says.
+            pub fn validate_part(&self, part: &PartRef) -> bool {
+                if let PartRef::Kind(kind_part) = part && kind_part.kind() != self.tag() {
+                    return false;
+                }
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.validate_part(part),)+
+                }
+            }
+
+            /// See [`Kind::part_label`]; `None` for a part that does not
+            /// pass [`ElementKind::validate_part`].
+            pub fn part_label(&self, part: &PartRef) -> Option<Message> {
+                if !self.validate_part(part) {
+                    return None;
+                }
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.part_label(part),)+
+                }
+            }
+
+            /// See [`Kind::part_anchor`]; `None` for a part that does not
+            /// pass [`ElementKind::validate_part`].
+            pub fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {
+                if !self.validate_part(part) {
+                    return None;
+                }
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.part_anchor(part),)+
+                }
+            }
+
+            /// See [`Kind::part_outline`]; `None` for a part that does not
+            /// pass [`ElementKind::validate_part`].
+            pub fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
+                if !self.validate_part(part) {
+                    return None;
+                }
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.part_outline(part),)+
                 }
             }
 

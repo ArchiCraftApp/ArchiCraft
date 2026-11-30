@@ -76,6 +76,19 @@ pub const ALL_KEYS: &[&str] = &[
     "model-kind-test-noun",
     "model-kind-test-annotation",
     "model-kind-test-annotation-noun",
+    // Selectable parts (Kind::part_label, Outline::part_label; SEL-008).
+    "model-part-node",
+    "model-part-hole-node",
+    "model-part-edge",
+    "model-part-hole-edge",
+    "model-part-skin",
+    "model-part-segment",
+    "model-part-face",
+    "model-part-solid-edge",
+    "model-part-vertex",
+    "model-part-frame",
+    "model-part-panel",
+    "model-part-step",
     // Command errors (CommandError::message).
     "model-error-no-change",
     "model-error-invalid-distance",
@@ -395,7 +408,7 @@ pub const ALL_KEYS: &[&str] = &[
 /// maps the name onto this list.
 pub const ARG_NAMES: &[&str] = &[
     "count", "kind", "min", "max", "name", "reason", "class", "lower", "upper", "layer", "text", "type", "relation",
-    "storeys",
+    "storeys", "index", "hole", "role", "column", "row", "flight",
 ];
 
 /// A typed argument of a [`Message`].

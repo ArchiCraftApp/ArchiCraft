@@ -48,7 +48,8 @@ pub use ids::{
     TextStyleId, ViewId,
 };
 pub use kinds::{
-    BoundarySource, KindPart, PlanMeasure, ReferenceLine, Slab, SlabPart, SlabReference, Space, Text, Wall, WallPart,
+    BoundarySource, KindPart, PlanMeasure, ReferenceLine, SkinBand, Slab, SlabPart, SlabReference, Space, Text, Wall,
+    WallPart,
 };
 pub use layer::Layer;
 pub use material::{CutFill, FillPattern, Material, MaterialCategory, Rgb};

@@ -26,6 +26,7 @@ crates/archicraft-model/src/kinds/column.rs::template_defaults | "Reinforced con
 crates/archicraft-model/src/kinds/column.rs::template_defaults | "Structure" | looks up a template layer by name for the column tool defaults
 crates/archicraft-model/src/kinds/slab.rs::template_defaults | "Slabs" | looks up a template layer by name for the slab tool defaults
 crates/archicraft-model/src/kinds/space.rs::template_defaults | "Spaces" | looks up a template layer by name for the space tool defaults (the first layer until the template has one)
+crates/archicraft-model/src/kinds/dummy.rs::ROLES | * | IFC child part roles of the test kind, written as child node names (IFX-016), never shown
 crates/archicraft-model/src/template.rs::LAYERS | * | data table: default layer names of the metric template (project data)
 crates/archicraft-model/src/template.rs::MATERIALS | * | data table: default material names and codes of the metric template (project data)
 crates/archicraft-model/src/template.rs::TEXT_STYLES | * | data table: default text style names of the metric template (project data, ANN-007)

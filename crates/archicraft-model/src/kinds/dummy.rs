@@ -21,6 +21,7 @@ use crate::ids::{ElementId, MaterialId, ProfileId, StoreyId};
 use crate::message::Message;
 use crate::profile::ProfileUsage;
 use crate::project::Project;
+use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::transform::{PlanTransform, TransformError};
 use crate::validate;
@@ -50,6 +51,48 @@ pub enum DummyPart {
     Step { flight: u16, index: u16 },
     /// Skin `index` from the exterior face, as a layered wall's.
     Skin { index: u16 },
+}
+
+/// The roles of the compound parts [`Kind::parts`] declares (IFX-016):
+/// child node names in files, not user-facing text.
+const ROLES: [&str; 2] = ["Part_1", "Part_2"];
+
+/// The selectable parts of a test element with parts (SEL-008), in
+/// [`Kind::part_refs`] order: one per category, then a second skin. Part
+/// `i` covers cell `i` of a 3 × 3 grid over the footprint, row by row from
+/// the origin.
+const PARTS: [DummyPart; 9] = [
+    DummyPart::Segment { index: 0, role: 0 },
+    DummyPart::Face(0),
+    DummyPart::Edge(0),
+    DummyPart::Vertex(0),
+    DummyPart::Frame { u: 0, v: 0 },
+    DummyPart::Panel { u: 0, v: 0 },
+    DummyPart::Step { flight: 0, index: 0 },
+    DummyPart::Skin { index: 0 },
+    DummyPart::Skin { index: 1 },
+];
+
+impl DummyPart {
+    /// The part's name (NFR-L10N-001), numbered from one.
+    fn label(self) -> Message {
+        let n = |value: u32| usize::try_from(value).map_or(usize::MAX, |v| v.saturating_add(1));
+        let grid = |key, u: u16, v: u16| Message::new(key).count("column", n(u.into())).count("row", n(v.into()));
+        match self {
+            DummyPart::Segment { index, role } => Message::new("model-part-segment")
+                .count("index", n(index))
+                .count("role", n(role.into())),
+            DummyPart::Face(id) => Message::new("model-part-face").count("index", n(id)),
+            DummyPart::Edge(id) => Message::new("model-part-solid-edge").count("index", n(id)),
+            DummyPart::Vertex(id) => Message::new("model-part-vertex").count("index", n(id)),
+            DummyPart::Frame { u, v } => grid("model-part-frame", u, v),
+            DummyPart::Panel { u, v } => grid("model-part-panel", u, v),
+            DummyPart::Step { flight, index } => Message::new("model-part-step")
+                .count("index", n(index.into()))
+                .count("flight", n(flight.into())),
+            DummyPart::Skin { index } => Message::new("model-part-skin").count("index", n(index.into())),
+        }
+    }
 }
 
 impl From<DummyPart> for KindPart {
@@ -132,14 +175,29 @@ impl Dummy {
     }
 
     fn corners(&self) -> [DVec2; 4] {
-        let far = self.origin + self.size;
-        [
-            self.origin,
-            DVec2::new(far.x, self.origin.y),
-            far,
-            DVec2::new(self.origin.x, far.y),
-        ]
+        rectangle(self.origin, self.origin + self.size)
     }
+
+    /// The part `part` of this element and its rectangle: its cell of the
+    /// grid of [`PARTS`]. `None` without parts or for another part.
+    fn part_cell(&self, part: &PartRef) -> Option<(DummyPart, [DVec2; 4])> {
+        let PartRef::Kind(KindPart::Dummy(part)) = *part else {
+            return None;
+        };
+        let i = (0u8..).zip(PARTS).find(|(_, p)| *p == part).map(|(i, _)| i)?;
+        if !self.parts {
+            return None;
+        }
+        let cell = self.size / 3.0;
+        let low = self.origin + cell * DVec2::new(f64::from(i % 3), f64::from(i / 3));
+        Some((part, rectangle(low, low + cell)))
+    }
+}
+
+/// The corners of the axis-aligned rectangle from `low` to `high`,
+/// counter-clockwise from `low`.
+fn rectangle(low: DVec2, high: DVec2) -> [DVec2; 4] {
+    [low, DVec2::new(high.x, low.y), high, DVec2::new(low.x, high.y)]
 }
 
 impl Vertical for Dummy {
@@ -177,6 +235,7 @@ impl Kind for Dummy {
         construction: true,
         template_defaults: None,
         fields: &FIELDS,
+        part_roles: &ROLES,
     };
 
     type Part = DummyPart;
@@ -274,6 +333,43 @@ impl Kind for Dummy {
                 label: format!("Part {n}"),
             })
             .collect()
+    }
+
+    /// SEL-008: one part per category SEL-008 names and two skins when
+    /// asked for parts, in the order of [`PARTS`].
+    fn part_refs(&self) -> Vec<PartRef> {
+        if !self.parts {
+            return Vec::new();
+        }
+        PARTS.into_iter().map(|p| PartRef::Kind(p.into())).collect()
+    }
+
+    /// `Part_1`, an IfcMember, is the segment; `Part_2`, an IfcPlate, the
+    /// panel.
+    fn part_ref_for_role(&self, role: &str) -> Option<PartRef> {
+        let part = match ROLES.iter().position(|r| *r == role)? {
+            0 => DummyPart::Segment { index: 0, role: 0 },
+            _ => DummyPart::Panel { u: 0, v: 0 },
+        };
+        self.parts.then_some(PartRef::Kind(part.into()))
+    }
+
+    fn validate_part(&self, part: &PartRef) -> bool {
+        self.part_cell(part).is_some()
+    }
+
+    fn part_label(&self, part: &PartRef) -> Option<Message> {
+        self.part_cell(part).map(|(part, _)| part.label())
+    }
+
+    /// The centre of the part's cell.
+    fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {
+        self.part_cell(part).map(|(_, [low, _, high, _])| (low + high) / 2.0)
+    }
+
+    /// The part's cell.
+    fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
+        self.part_cell(part).map(|(_, cell)| cell.to_vec())
     }
 
     fn container(&self) -> Container {

@@ -23,6 +23,9 @@ use glam::DVec2;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::message::Message;
+use crate::selection::PartRef;
+
 /// The index of a ring in an [`Outline`]: 0 is the outer ring, 1.. the holes.
 pub type RingIndex = u16;
 
@@ -371,6 +374,80 @@ impl<E: EdgeData> Outline<E> {
             .chain(polygon.interiors())
             .map(Ring::from_geo);
         Self { rings: rings.collect() }
+    }
+}
+
+/// The outline's nodes and edges as selectable parts (SEL-008). Every
+/// polygon-based kind answers its [`Kind`](crate::kinds::Kind) part hooks
+/// with these, so that node and edge editing works alike on all of them.
+impl<E: EdgeData> Outline<E> {
+    /// The nodes and edges, ring by ring: a ring's nodes in order, then its
+    /// edges in order (edge `i` from node `i` to node `i + 1`).
+    pub fn part_refs(&self) -> Vec<PartRef> {
+        let mut parts = Vec::with_capacity(2 * self.node_count());
+        for (ring, r) in self.indexed_rings() {
+            let len = NodeIndex::try_from(r.len()).unwrap_or(NodeIndex::MAX);
+            parts.extend((0..len).map(|index| PartRef::Node { ring, index }));
+            parts.extend((0..len).map(|index| PartRef::Edge { ring, index }));
+        }
+        parts
+    }
+
+    /// The ring and index of a node or edge part that the outline has;
+    /// `None` for an index out of range and for a part of another sort.
+    fn ring_part(&self, part: &PartRef) -> Option<(&Ring<E>, RingIndex, NodeIndex, bool)> {
+        let (ring, index, is_node) = match *part {
+            PartRef::Node { ring, index } => (ring, index, true),
+            PartRef::Edge { ring, index } => (ring, index, false),
+            PartRef::Kind(_) => return None,
+        };
+        let r = self.ring(ring)?;
+        (usize::try_from(index).is_ok_and(|i| i < r.len())).then_some((r, ring, index, is_node))
+    }
+
+    /// Whether the outline has the node or edge `part`.
+    pub fn has_part(&self, part: &PartRef) -> bool {
+        self.ring_part(part).is_some()
+    }
+
+    /// The part's name, numbered from one (NFR-L10N-001): "Node 3", "Edge 2
+    /// of hole 1".
+    pub fn part_label(&self, part: &PartRef) -> Option<Message> {
+        let (_, ring, index, is_node) = self.ring_part(part)?;
+        let key = match (is_node, ring == OUTER_RING) {
+            (true, true) => "model-part-node",
+            (true, false) => "model-part-hole-node",
+            (false, true) => "model-part-edge",
+            (false, false) => "model-part-hole-edge",
+        };
+        let message = Message::new(key).count("index", usize::try_from(index).ok()? + 1);
+        Some(if ring == OUTER_RING {
+            message
+        } else {
+            message.count("hole", usize::from(ring))
+        })
+    }
+
+    /// A node's point or the middle of an edge.
+    pub fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {
+        let (r, _, index, is_node) = self.ring_part(part)?;
+        Some(if is_node {
+            r.node(index)
+        } else {
+            let edge = r.edge(index);
+            (edge.start + edge.end) / 2.0
+        })
+    }
+
+    /// A node's point, or an edge's start and end.
+    pub fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
+        let (r, _, index, is_node) = self.ring_part(part)?;
+        Some(if is_node {
+            vec![r.node(index)]
+        } else {
+            let edge = r.edge(index);
+            vec![edge.start, edge.end]
+        })
     }
 }
 

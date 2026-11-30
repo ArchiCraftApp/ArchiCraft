@@ -10,11 +10,16 @@ use std::fs;
 use std::path::Path;
 
 use archicraft_geometry::kinds::GENERATORS;
+use archicraft_geometry::kinds::wall::wall_input;
+use archicraft_geometry::wall::footprints;
 use archicraft_geometry::{ElementGeometry, ModelGeometry, ViewRange, plan_drawing};
 use archicraft_model::glam::DVec2;
 use archicraft_model::kinds::{Dummy, Note};
 use archicraft_model::template::default_metric_project;
-use archicraft_model::{Command, Element, ElementId, History, KindTag, Message, Project, TopLink, samples};
+use archicraft_model::{
+    Command, Element, ElementId, History, KindPart, KindTag, MODEL_TOLERANCE, Message, PartRef, Project, ReferenceLine,
+    TopLink, WallPart, samples,
+};
 
 /// Elements of `kind` on the ground storey: one of each shape the kind
 /// has, a simple and a compound test element for the test kind. A new kind
@@ -100,6 +105,57 @@ fn part_body_roles_equal_the_kinds_parts() {
         }
     }
     assert!(compound >= 1, "no sample element has parts");
+}
+
+/// SEL-008: every part body maps through its role to a selectable part of
+/// its element, so a hit on the body selects that part in edit mode, and
+/// the kind's descriptor lists the role.
+#[test]
+fn every_part_body_role_maps_to_a_selectable_part() {
+    let p = with_every_kind();
+    let geometry = ModelGeometry::evaluate(&p);
+    let mut mapped = 0;
+    for element in p.elements.values() {
+        for child in &geometry.get(element.id).unwrap().children {
+            assert!(
+                element.kind.descriptor().part_roles.contains(&child.role.as_str()),
+                "{}",
+                child.role
+            );
+            let part = element.kind.part_ref_for_role(&child.role).unwrap();
+            assert!(element.kind.validate_part(&part), "{}: {part:?}", child.role);
+            mapped += 1;
+        }
+    }
+    assert!(mapped >= 2, "the compound test element's two parts");
+}
+
+/// SEL-008: a wall's one skin covers exactly the footprint of the wall
+/// standing free, as junction resolution computes it, within
+/// MODEL_TOLERANCE, also for a skewed wall referenced at a custom offset.
+#[test]
+fn a_wall_skin_outline_equals_the_free_standing_footprint() {
+    let p = default_metric_project();
+    let g = p.storeys.ground();
+    for (start, end, reference_line) in [
+        (DVec2::ZERO, DVec2::new(4.0, 0.0), ReferenceLine::Outside),
+        (DVec2::new(1.0, 2.0), DVec2::new(-2.0, 5.5), ReferenceLine::Center),
+        (DVec2::new(3.0, 1.0), DVec2::new(3.0, -4.0), ReferenceLine::Custom(0.1)),
+    ] {
+        let mut element = p.new_wall(g, start, end, 0);
+        element.as_wall_mut().unwrap().reference_line = reference_line;
+        let input = wall_input(&p, &element).unwrap();
+        let footprint = footprints(&[input])[&element.id];
+        let skin = PartRef::Kind(KindPart::from(WallPart::Skin { index: 0 }));
+        let outline = element.kind.part_outline(&skin).unwrap();
+        assert_eq!(outline.len(), footprint.len());
+        for (a, b) in outline.iter().zip(footprint) {
+            assert!(
+                a.distance(b) < MODEL_TOLERANCE,
+                "{reference_line:?}: {outline:?} != {footprint:?}"
+            );
+        }
+    }
 }
 
 /// SRS 3.2: `evaluate.rs` dispatches through the registry; it has no arm per

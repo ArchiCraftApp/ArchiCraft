@@ -15,7 +15,8 @@
 //! node order, skin order from the exterior face), never to its
 //! tessellation: no part carries mesh or triangle indices. A command that
 //! renumbers the definition, such as a mirror reversing an outline's rings,
-//! is followed by dropping the parts that no longer fit.
+//! is followed by [`Selection::retain_valid`], which drops the parts that no
+//! longer fit.
 
 use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::ElementId;
 use crate::kinds::KindPart;
 use crate::outline::{NodeIndex, RingIndex};
+use crate::project::Project;
 
 /// A selectable part of an element (SEL-008).
 ///
@@ -235,6 +237,27 @@ impl Selection {
         let edit = Some(EditMode { element });
         self.edit = edit;
         self.items.retain(|item| accepts(edit, item));
+    }
+
+    /// Drops the items whose element is no longer in `project` and the parts
+    /// the element no longer has ([`Kind::validate_part`]), keeping the rest
+    /// in order (SEL-008). Runs after every change to the project, since an
+    /// edit can remove or renumber parts. The edit mode of an element that
+    /// is gone ends.
+    ///
+    /// [`Kind::validate_part`]: crate::kinds::Kind::validate_part
+    pub fn retain_valid(&mut self, project: &Project) {
+        self.items.retain(|item| {
+            project.element(item.element).is_some_and(|element| match &item.part {
+                None => true,
+                Some(part) => element.kind.validate_part(part),
+            })
+        });
+        if let Some(EditMode { element }) = self.edit
+            && project.element(element).is_none()
+        {
+            self.edit = None;
+        }
     }
 
     /// Leaves the edit mode: the edited element alone is selected again, as
