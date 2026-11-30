@@ -219,7 +219,27 @@ class OpenPullRequests(unittest.TestCase):
                                 ({"data": {"repository": [1]}},
                                  "gh api graphql: the answer has no repository"),
                                 ({"data": {"repository": "x"}},
-                                 "gh api graphql: the answer has no repository")):
+                                 "gh api graphql: the answer has no repository")) + tuple(
+                # A malformed repository.pullRequests.nodes[].number path (archicraft-zu8cd):
+                # pullRequests missing or not an object, nodes missing or not a list, a node
+                # that is not an object or has no number.
+                ({"data": {"repository": repository}},
+                 "gh api graphql: the answer has no pull request numbers")
+                for repository in ({"name": "x"},
+                                   {"pullRequests": [1]},
+                                   {"pullRequests": "x"},
+                                   {"pullRequests": None},
+                                   {"pullRequests": {}},
+                                   {"pullRequests": {"nodes": 5}},
+                                   {"pullRequests": {"nodes": {"number": 7}}},
+                                   {"pullRequests": {"nodes": "7"}},
+                                   {"pullRequests": {"nodes": [1]}},
+                                   {"pullRequests": {"nodes": ["x"]}},
+                                   {"pullRequests": {"nodes": [None]}},
+                                   {"pullRequests": {"nodes": [{}]}},
+                                   {"pullRequests": {"nodes": [{"number": 7}, {"title": "y"}]}},
+                                   {"pullRequests": {"nodes": [{"number": [7]}]}},
+                                   {"pullRequests": {"nodes": [{"number": None}]}})):
             with self.subTest(answer=answer), mock.patch.object(
                     dashboard, "run_json", lambda cmd, cwd=None, timeout=60, a=answer:
                     a if cmd[:3] == ["gh", "api", "graphql"] else listed):
