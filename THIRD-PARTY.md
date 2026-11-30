@@ -157,7 +157,7 @@ at commit 36010c0e1069043f964a7dff8367e3e910255ebb. The source states no licence
 - foreign-types 0.5.0: MIT OR Apache-2.0
 - foreign-types-macros 0.2.4: MIT OR Apache-2.0
 - foreign-types-shared 0.3.1: MIT OR Apache-2.0
-- form_urlencoded 1.2.2: MIT OR Apache-2.0
+- form_urlencoded 1.2.3: MIT OR Apache-2.0
 - futures-core 0.3.34: MIT OR Apache-2.0
 - futures-io 0.3.34: MIT OR Apache-2.0
 - futures-lite 2.6.1: Apache-2.0 OR MIT
@@ -351,7 +351,7 @@ at commit 36010c0e1069043f964a7dff8367e3e910255ebb. The source states no licence
 - unicode-ident 1.0.27: (MIT OR Apache-2.0) AND Unicode-3.0
 - unicode-segmentation 1.13.3: MIT OR Apache-2.0
 - unicode-width 0.2.2: MIT OR Apache-2.0
-- url 2.5.8: MIT OR Apache-2.0
+- url 2.5.9: MIT OR Apache-2.0
 - usvg 0.45.1: Apache-2.0 OR MIT
 - utf8_iter 1.0.4: Apache-2.0 OR MIT
 - uuid 1.28.0: Apache-2.0 OR MIT
@@ -720,7 +720,7 @@ limitations under the License.
 
 ### Apache License 2.0 (Apache-2.0)
 
-Used by: ahash 0.8.12, arrayvec 0.7.8, async-channel 2.5.0, async-executor 1.14.0, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, atomic-waker 1.1.2, base64 0.22.1, bitflags 1.3.2, bitflags 2.13.2, blocking 1.7.0, cfg-if 1.0.5, concurrent-queue 2.5.0, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, crossbeam-utils 0.8.23, data-url 0.3.2, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.14, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, flate2 1.1.10, form_urlencoded 1.2.2, futures-lite 2.6.1, geo-types 0.7.20, gethostname 1.1.0, glow 0.17.0, hash32 0.3.1, hashbrown 0.16.1, hashbrown 0.17.1, heapless 0.8.0, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.15.0, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.34, num-traits 0.2.19, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, png 0.17.16, png 0.18.1, polling 3.11.0, pollster 0.4.0, pollster 1.0.1, regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys 1.1.0, robust 1.2.0, ron 0.12.2, roxmltree 0.20.0, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.5, scoped-tls 1.0.1, scopeguard 1.2.0, signal-hook-registry 1.4.8, simplecss 0.2.2, smallvec 1.16.3, smol_str 0.2.2, stable_deref_trait 1.2.1, svgtypes 0.15.3, tempfile 3.27.0, thread_local 1.1.10, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicode-segmentation 1.13.3, unicode-width 0.2.2, url 2.5.8, uuid 1.28.0, weezl 0.1.12
+Used by: ahash 0.8.12, arrayvec 0.7.8, async-channel 2.5.0, async-executor 1.14.0, async-io 2.6.0, async-lock 3.4.2, async-process 2.5.0, async-recursion 1.2.0, async-signal 0.2.14, async-task 4.7.1, atomic-waker 1.1.2, base64 0.22.1, bitflags 1.3.2, bitflags 2.13.2, blocking 1.7.0, cfg-if 1.0.5, concurrent-queue 2.5.0, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, crossbeam-utils 0.8.23, data-url 0.3.2, displaydoc 0.2.7, either 1.19.0, equivalent 1.0.3, errno 0.3.14, euclid 0.22.14, event-listener 5.4.2, event-listener-strategy 0.5.4, fastrand 2.5.0, flate2 1.1.10, form_urlencoded 1.2.3, futures-lite 2.6.1, geo-types 0.7.20, gethostname 1.1.0, glow 0.17.0, hash32 0.3.1, hashbrown 0.16.1, hashbrown 0.17.1, heapless 0.8.0, idna 1.1.0, idna_adapter 1.2.2, indexmap 2.14.2, itertools 0.15.0, khronos-egl 6.0.0, lazy_static 1.5.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.34, num-traits 0.2.19, once_cell 1.21.4, ordered-stream 0.2.0, parking 2.2.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, piper 0.2.5, png 0.17.16, png 0.18.1, polling 3.11.0, pollster 0.4.0, pollster 1.0.1, regex-automata 0.4.18, regex-syntax 0.8.11, renderdoc-sys 1.1.0, robust 1.2.0, ron 0.12.2, roxmltree 0.20.0, rustc-hash 1.1.0, rustix 0.38.44, rustix 1.1.5, scoped-tls 1.0.1, scopeguard 1.2.0, signal-hook-registry 1.4.8, simplecss 0.2.2, smallvec 1.16.3, smol_str 0.2.2, stable_deref_trait 1.2.1, svgtypes 0.15.3, tempfile 3.27.0, thread_local 1.1.10, unic-langid 0.9.6, unic-langid-impl 0.9.6, unicode-segmentation 1.13.3, unicode-width 0.2.2, url 2.5.9, uuid 1.28.0, weezl 0.1.12
 
 ```text
                               Apache License

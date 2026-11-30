@@ -8,7 +8,9 @@
 # It also runs scripts/tests/test_macos_actool.sh, the test of package-macos.sh's choice of
 # Xcode's actool against fake Xcodes, which needs no Xcode, and
 # scripts/tests/test_flatpak_builder_version.sh, the test of package-flatpak.sh's
-# flatpak-builder version check, which needs no flatpak.
+# flatpak-builder version check, which needs no flatpak, and
+# scripts/tests/test_publish_preview_local_dmg.sh, the test of
+# scripts/publish-preview-with-local-dmg.sh with stub gh, shasum and package-macos.sh.
 # Usage: scripts/guards-selftest.sh
 set -eu
 root="$(git rev-parse --show-toplevel)"
@@ -69,6 +71,8 @@ expect pass "package-macos.sh's choice of actool (scripts/tests/test_macos_actoo
     sh "$root/scripts/tests/test_macos_actool.sh"
 expect pass "package-flatpak.sh's flatpak-builder version check (scripts/tests/test_flatpak_builder_version.sh)" \
     sh "$root/scripts/tests/test_flatpak_builder_version.sh"
+expect pass "publishing a preview with a local DMG (scripts/tests/test_publish_preview_local_dmg.sh)" \
+    sh "$root/scripts/tests/test_publish_preview_local_dmg.sh"
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures guard self-test(s) failed"

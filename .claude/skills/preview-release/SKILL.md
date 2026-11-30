@@ -69,6 +69,26 @@ on its own.
      `gh run rerun <id> --failed`: the legs run independently, so the packages already built
      stay in the run, and the publish job runs again with the re-run legs.
 
+     **No macOS runner: publish with a local DMG.** When `Package (macOS)` got no runner, or
+     still waits for one long after the other legs finished, and the other three legs passed,
+     the preview need not wait for GitHub's capacity to come back. Ask the user once: wait and
+     re-run the failed jobs later, or publish now with a DMG built on this Mac. On "now", in a
+     clean checkout of the run's commit on a Mac with Apple silicon and Xcode 26 or newer
+     (`git worktree add --detach <scratch dir> <sha>`, then run it there):
+
+     ```bash
+     scripts/publish-preview-with-local-dmg.sh <id> "<the notes the run was started with>"
+     ```
+
+     It downloads the run's Linux, Flatpak and Windows packages, cancels the run if it is
+     still going (so its macOS leg cannot publish later), builds the DMG with
+     `scripts/package-macos.sh`, writes `SHA256SUMS.txt` and creates the pre-release under the
+     run's tag with the workflow's notes plus a line saying where the DMG came from. Pass the
+     run's notes again: a run's record does not keep its inputs. It refuses, before cancelling
+     or building anything, a checkout at another commit or with changes, a leg other than
+     macOS that did not pass, a macOS leg that passed (re-run the failed jobs instead) and a
+     release that exists. Report the release link it prints last, then remove the worktree.
+
 ## Trying a change to the workflow
 
 A real run publishes a pre-release, so a change to the workflow or the packaging scripts is

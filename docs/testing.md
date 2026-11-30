@@ -357,7 +357,10 @@ The negative self-test (`scripts/guards-selftest.sh`) runs each guard on a canne
 tracked `*.gsm`, `*.png`, `*.svg`, `*.ico`, `*.icns`, `*.webp`, `*.tif` and `*.tiff` files) and
 fails if a guard lets it pass. It also runs `scripts/tests/test_macos_actool.sh`, which checks
 the choice of Xcode's actool in `scripts/package-macos.sh` (`scripts/macos-actool.sh`) against
-fake Xcodes and a fake `xcrun`, so it needs no Xcode.
+fake Xcodes and a fake `xcrun`, so it needs no Xcode, and
+`scripts/tests/test_publish_preview_local_dmg.sh`, which runs
+`scripts/publish-preview-with-local-dmg.sh` in a scratch repository with stub `gh`, `shasum`,
+`uname` and `scripts/package-macos.sh`.
 
 Every requirement marked done in docs/status/requirements.json has a row here.
 
