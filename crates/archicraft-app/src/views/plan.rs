@@ -2078,11 +2078,8 @@ mod tests {
     #[test]
     fn division_points_are_drawn_as_ticks_across_the_edge() {
         let line = archicraft_geometry::plan::PlanElement {
-            id: ElementId::new(),
-            cut: Vec::new(),
             projected: vec![[DVec2::ZERO, DVec2::new(4.0, 0.0)]],
-            overhead: Vec::new(),
-            reference_line: None,
+            ..archicraft_geometry::plan::PlanElement::new(ElementId::new())
         };
         let mut index = SnapIndex::default();
         index.sync(0, &[&line]);

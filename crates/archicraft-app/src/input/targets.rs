@@ -1362,11 +1362,8 @@ pub(crate) mod tests {
             Vec::new(),
         );
         let element = PlanElement {
-            id: ElementId::new(),
             cut: vec![l_shape],
-            projected: Vec::new(),
-            overhead: Vec::new(),
-            reference_line: None,
+            ..PlanElement::new(ElementId::new())
         };
         let index = index_with(&[&element]);
         // The centroid (2.5, 2.5) is 0.71 from the inner corner (3, 3).

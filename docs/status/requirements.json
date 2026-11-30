@@ -1287,7 +1287,7 @@
       "status": "partial",
       "remaining_effort": "M",
       "evidence": "",
-      "gap": "No option limiting picking to edges and nodes. In 3D, clicks pick bodies by ray (pick, crates/archicraft-app/src/views/view3d.rs), not edges or nodes. Elements drawn only projected (e.g. the default slab below the 1.10 m cut plane) are picked only within the tolerance of their projected lines, not by clicking inside their area (PlanDrawing::pick, crates/archicraft-geometry/src/plan.rs, tests containment for cut polygons only).",
+      "gap": "No option limiting picking to edges and nodes. In 3D, clicks pick bodies by ray (pick, crates/archicraft-app/src/views/view3d.rs), not edges or nodes. Plan clicks already hit bodies (elements drawn only projected or overhead by their footprint), edges and nodes (PlanDrawing::candidates and pick, crates/archicraft-geometry/src/plan.rs, tests/pick.rs), but the plan view passes one tolerance for lines and nodes instead of the snap radius for nodes (archicraft-d9wz.3).",
       "depends_on": []
     },
     {

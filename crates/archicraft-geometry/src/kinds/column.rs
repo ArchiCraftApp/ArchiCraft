@@ -12,9 +12,10 @@ use archicraft_model::kinds::{Column, ColumnCut, CrossSection};
 use archicraft_model::message::Message;
 use archicraft_model::profile::ParametricShape;
 use archicraft_model::{Element, Project};
+use geo::{MultiPolygon, Polygon};
 use glam::{DVec2, DVec3};
 
-use super::{EvalContext, GeometryKind};
+use super::{EvalContext, GeometryKind, bodies_footprint, polygon};
 use crate::GeometryError;
 use crate::evaluate::{BodyPart, ElementGeometry};
 use crate::section::{Section, parametric_section, profile_section};
@@ -125,5 +126,22 @@ impl GeometryKind for Column {
             axis: vec![self.position.extend(bottom), self.position.extend(top)],
             children: Vec::new(),
         })
+    }
+
+    /// The outlines of the section's regions ([`plan_footprint`]), which a
+    /// vertical column shows in plan whatever its end cuts (SEL-002); the
+    /// faces of its bodies that look down if it has no section.
+    fn plan_footprint(&self, ctx: &EvalContext<'_>, geometry: &ElementGeometry) -> MultiPolygon<f64> {
+        match plan_footprint(ctx.project, ctx.element) {
+            Some(rings) => {
+                let polygons: Vec<Polygon<f64>> = rings.iter().map(|ring| polygon(ring, &[])).collect();
+                if polygons.len() == 1 {
+                    MultiPolygon(polygons)
+                } else {
+                    geo::unary_union(&polygons)
+                }
+            }
+            None => bodies_footprint(geometry),
+        }
     }
 }
