@@ -12,7 +12,7 @@ use std::f64::consts::FRAC_PI_2;
 use archicraft_model::glam::DVec2;
 use archicraft_model::kinds::{StoreyLinkRef, VerticalLink};
 use archicraft_model::template::default_metric_project;
-use archicraft_model::transform::PlanTransform;
+use archicraft_model::transform::{Transform, TransformContext};
 use archicraft_model::{
     Command, Element, History, MODEL_TOLERANCE, Project, ReferenceLine, Storey, StoreyId, StoreyList, TopLink,
 };
@@ -29,9 +29,17 @@ fn rotating_a_wall_quarter_turn_about_a_point() {
     let p = default_metric_project();
     let mut w = wall(&p, (2.0, 1.0), (5.0, 1.0));
     let before = w.as_wall().unwrap().clone();
-    w.kind
-        .transform(&PlanTransform::rotation(DVec2::new(1.0, 1.0), FRAC_PI_2))
-        .unwrap();
+    w.kind = w
+        .kind
+        .transform(
+            &Transform::Rotate {
+                center: DVec2::new(1.0, 1.0),
+                angle: FRAC_PI_2,
+            },
+            &TransformContext::plan(),
+        )
+        .unwrap()
+        .value;
     let after = w.as_wall().unwrap();
     assert!(close(after.start, DVec2::new(1.0, 2.0)), "{:?}", after.start);
     assert!(close(after.end, DVec2::new(1.0, 5.0)), "{:?}", after.end);
@@ -50,12 +58,19 @@ fn mirroring_a_wall_keeps_its_exterior_side() {
     if let Some(wall) = w.as_wall_mut() {
         wall.reference_line = ReferenceLine::Outside;
     }
-    w.kind
-        .transform(&PlanTransform::mirror(DVec2::ZERO, DVec2::X).unwrap())
-        .unwrap();
+    let mirror = |a, b| Transform::Mirror { a, b };
+    w.kind = w
+        .kind
+        .transform(&mirror(DVec2::ZERO, DVec2::X), &TransformContext::plan())
+        .unwrap()
+        .value;
     let after = w.as_wall().unwrap();
     assert_eq!((after.start, after.end), (DVec2::new(4.0, 0.0), DVec2::new(1.0, 0.0)));
-    assert!(PlanTransform::mirror(DVec2::ONE, DVec2::ONE).is_none());
+    assert!(
+        w.kind
+            .transform(&mirror(DVec2::ONE, DVec2::ONE), &TransformContext::plan())
+            .is_err()
+    );
 }
 
 /// EDT-003, SLB-001: a mirrored slab has the mirrored coordinates, its
@@ -82,8 +97,11 @@ fn mirroring_a_slab_keeps_outline_and_hole_orientation() {
     h.execute(&mut p, Command::AddElements(vec![s.clone()])).unwrap();
 
     // Mirror about the vertical line x = 5.
-    let mirror = PlanTransform::mirror(DVec2::new(5.0, 0.0), DVec2::new(5.0, 1.0)).unwrap();
-    s.kind.transform(&mirror).unwrap();
+    let mirror = Transform::Mirror {
+        a: DVec2::new(5.0, 0.0),
+        b: DVec2::new(5.0, 1.0),
+    };
+    s.kind = s.kind.transform(&mirror, &TransformContext::plan()).unwrap().value;
     let slab = s.as_slab().unwrap();
     let (outer, holes) = (slab.outline.outer(), slab.outline.holes());
     assert_eq!(
@@ -505,8 +523,8 @@ fn relinking_the_test_kind_keeps_its_position() {
     }
 }
 
-/// EDT-001, EDT-003: the test kind translates, but refuses a mirror (and a
-/// rotation) with `TransformError::Unsupported` and stays unchanged.
+/// EDT-001, EDT-007: the test kind translates, but refuses a mirror (and a
+/// rotation) with `TransformError::Unsupported` naming its kind.
 #[cfg(feature = "test-kinds")]
 #[test]
 fn the_test_kind_refuses_mirrors() {
@@ -514,14 +532,195 @@ fn the_test_kind_refuses_mirrors() {
 
     let p = default_metric_project();
     let mut d = linked_dummy(&p, ground(&p), TopLink::Fixed { height: 2.0 }, 0);
-    let before = d.kind.clone();
-    let mirror = PlanTransform::mirror(DVec2::ZERO, DVec2::Y).unwrap();
-    assert_eq!(d.kind.transform(&mirror), Err(TransformError::Unsupported));
-    let rotation = PlanTransform::rotation(DVec2::ZERO, FRAC_PI_2);
-    assert_eq!(d.kind.transform(&rotation), Err(TransformError::Unsupported));
-    assert_eq!(d.kind, before);
+    let ctx = TransformContext::new(d.storey, &p.storeys);
+    let mirror = Transform::Mirror {
+        a: DVec2::ZERO,
+        b: DVec2::Y,
+    };
+    let refusal = |key| {
+        Err(TransformError::Unsupported {
+            kind_noun: "model-kind-test-noun",
+            reason: archicraft_model::Message::new(key).nested(
+                "kinds",
+                archicraft_model::Message::new("model-kind-test-noun").count("count", 2),
+            ),
+        })
+    };
+    assert_eq!(
+        d.kind.transform(&mirror, &ctx),
+        refusal("model-transform-refused-mirror")
+    );
+    let rotation = Transform::Rotate {
+        center: DVec2::ZERO,
+        angle: FRAC_PI_2,
+    };
+    assert_eq!(
+        d.kind.transform(&rotation, &ctx),
+        refusal("model-transform-refused-rotation")
+    );
     d.kind.translate(DVec2::new(2.0, 0.5));
     assert_eq!(d.as_dummy().unwrap().origin, DVec2::new(2.0, 1.5));
+}
+
+/// One element of `kind` on the ground storey, for the transform tests. A
+/// new kind gets a sample here.
+fn transform_sample(p: &Project, kind: archicraft_model::KindTag) -> Element {
+    use archicraft_model::KindTag;
+
+    let g = ground(p);
+    let square = vec![
+        DVec2::new(0.0, 0.0),
+        DVec2::new(4.0, 0.0),
+        DVec2::new(4.0, 3.0),
+        DVec2::new(0.0, 3.0),
+    ];
+    match kind {
+        KindTag::Wall => wall(p, (0.0, 0.0), (5.0, 0.0)),
+        KindTag::Slab => p.new_slab(g, square, Vec::new(), 0),
+        KindTag::Space => p.new_space(g, square, Vec::new(), 0),
+        KindTag::Text => p.new_text(g, DVec2::new(1.0, 2.0), "Hall", 0),
+        KindTag::Column => p.new_column(g, DVec2::new(2.0, 1.0), 0.3, 0),
+        #[cfg(feature = "test-kinds")]
+        KindTag::Dummy => linked_dummy(p, g, TopLink::Fixed { height: 2.0 }, 0),
+        #[cfg(feature = "test-kinds")]
+        KindTag::Note => archicraft_model::kinds::Note::new(g, DVec2::new(1.0, 1.0), "Hall").into_element(p, g, 0),
+        other => panic!("no transform sample for the kind {other:?}: add one"),
+    }
+}
+
+/// EDT-007: every kind's transform hook refuses exactly the classes its
+/// `KindDescriptor::transforms` excludes, with an `Unsupported` error that
+/// names the kind, and accepts the others; every kind accepts plan moves.
+#[test]
+fn each_kind_refuses_exactly_what_its_descriptor_excludes() {
+    use archicraft_model::KindTag;
+    use archicraft_model::glam::DVec3;
+    use archicraft_model::transform::{TransformClass, TransformError};
+
+    let p = default_metric_project();
+    let samples = [
+        Transform::plan_move(DVec2::new(1.0, -0.5)),
+        Transform::Rotate {
+            center: DVec2::new(1.0, 1.0),
+            angle: 0.3,
+        },
+        Transform::RotateAxis {
+            point: DVec3::new(1.0, 1.0, 4.0),
+            axis: DVec3::NEG_Z,
+            angle: FRAC_PI_2,
+        },
+        Transform::Mirror {
+            a: DVec2::new(1.0, 0.0),
+            b: DVec2::new(2.0, 3.0),
+        },
+        Transform::vertical(0.5),
+        Transform::Move {
+            delta: DVec3::new(1.0, 0.0, -0.25),
+        },
+        Transform::Scale {
+            reference: DVec2::ZERO,
+            factor: DVec2::splat(2.0),
+        },
+        Transform::Scale {
+            reference: DVec2::ONE,
+            factor: DVec2::new(2.0, 0.5),
+        },
+        Transform::RotateAxis {
+            point: DVec3::ZERO,
+            axis: DVec3::X,
+            angle: FRAC_PI_2,
+        },
+    ];
+    let covered: std::collections::BTreeSet<_> = samples.iter().map(|t| t.class() as u8).collect();
+    assert_eq!(covered.len(), TransformClass::ALL.len(), "a sample of every class");
+    for &kind in KindTag::ALL {
+        let descriptor = kind.descriptor();
+        assert!(
+            descriptor.transforms.accepts(TransformClass::PlanTranslation),
+            "{kind:?} accepts plan moves"
+        );
+        let element = transform_sample(&p, kind);
+        let ctx = TransformContext::new(element.storey, &p.storeys);
+        for t in &samples {
+            let result = element.kind.transform(t, &ctx);
+            if descriptor.transforms.accepts(t.class()) {
+                let transformed = result.unwrap_or_else(|e| panic!("{kind:?} refuses {t:?}: {e}"));
+                assert_eq!(transformed.value.tag(), kind);
+            } else {
+                assert_eq!(
+                    result,
+                    Err(TransformError::unsupported(descriptor, t.class())),
+                    "{kind:?}, {t:?}"
+                );
+                let Err(TransformError::Unsupported { kind_noun, .. }) = result else {
+                    unreachable!()
+                };
+                assert_eq!(kind_noun, descriptor.noun_key, "names the kind");
+            }
+        }
+    }
+    // The declared support of the kinds of this bead (EDT-001, EDT-007).
+    let rigid = archicraft_model::transform::TransformSupport::PLAN_RIGID;
+    for kind in [
+        KindTag::Wall,
+        KindTag::Slab,
+        KindTag::Space,
+        KindTag::Text,
+        KindTag::Column,
+    ] {
+        assert_eq!(kind.descriptor().transforms, rigid, "{kind:?}");
+    }
+    // A rotation about a vertical axis is the plan rotation: about -Z by
+    // a quarter turn is a clockwise quarter turn in plan.
+    let w = transform_sample(&p, KindTag::Wall);
+    let ctx = TransformContext::new(w.storey, &p.storeys);
+    let about_axis = Transform::RotateAxis {
+        point: DVec3::new(1.0, 1.0, 4.0),
+        axis: DVec3::NEG_Z,
+        angle: FRAC_PI_2,
+    };
+    let in_plan = Transform::Rotate {
+        center: DVec2::new(1.0, 1.0),
+        angle: -FRAC_PI_2,
+    };
+    assert_eq!(
+        w.kind.transform(&about_axis, &ctx).unwrap(),
+        w.kind.transform(&in_plan, &ctx).unwrap()
+    );
+}
+
+/// EDT-007: invalid parameters are rejected before any kind is asked, and a
+/// rotation about a tilted axis is refused with a message naming walls.
+#[test]
+fn invalid_and_tilted_transforms_are_refused_with_a_message() {
+    use archicraft_model::glam::DVec3;
+    use archicraft_model::transform::TransformError;
+
+    let p = default_metric_project();
+    let w = wall(&p, (0.0, 0.0), (5.0, 0.0));
+    let ctx = TransformContext::new(w.storey, &p.storeys);
+    let scale = Transform::Scale {
+        reference: DVec2::ZERO,
+        factor: DVec2::new(0.0, 1.0),
+    };
+    assert!(matches!(
+        w.kind.transform(&scale, &ctx),
+        Err(TransformError::Invalid(m)) if m.key() == "model-transform-scale-not-positive"
+    ));
+    let tilted = Transform::RotateAxis {
+        point: DVec3::ZERO,
+        axis: DVec3::X,
+        angle: FRAC_PI_2,
+    };
+    let Err(TransformError::Unsupported { kind_noun, reason }) = w.kind.transform(&tilted, &ctx) else {
+        panic!("a wall refuses a tilted rotation");
+    };
+    assert_eq!(kind_noun, "model-kind-wall-noun");
+    assert_eq!(reason.key(), "model-transform-refused-tilted");
+    assert_eq!(
+        reason.to_string(),
+        "model-transform-refused-tilted(kinds=model-kind-wall-noun(count=2))"
+    );
 }
 
 /// IFX-016: the test kind declares no parts unless asked for them; then it

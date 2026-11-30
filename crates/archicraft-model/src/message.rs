@@ -98,6 +98,19 @@ pub const ALL_KEYS: &[&str] = &[
     "model-error-kind-change",
     "model-error-element-not-movable",
     "model-error-transform-unsupported",
+    // Transformations (Transform::validate, TransformError; EDT-007).
+    "model-transform-not-finite",
+    "model-transform-scale-not-positive",
+    "model-transform-mirror-points-coincide",
+    "model-transform-axis-zero",
+    "model-transform-refused-move",
+    "model-transform-refused-rotation",
+    "model-transform-refused-mirror",
+    "model-transform-refused-vertical",
+    "model-transform-refused-scale",
+    "model-transform-refused-uneven-scale",
+    "model-transform-refused-tilted",
+    "model-transform-refused-profile-mirror",
     "model-error-transfer-unsupported",
     "model-error-duplicate-storey-id",
     "model-error-move-target-same",
@@ -408,7 +421,7 @@ pub const ALL_KEYS: &[&str] = &[
 /// maps the name onto this list.
 pub const ARG_NAMES: &[&str] = &[
     "count", "kind", "min", "max", "name", "reason", "class", "lower", "upper", "layer", "text", "type", "relation",
-    "storeys", "index", "hole", "role", "column", "row", "flight",
+    "storeys", "index", "hole", "role", "column", "row", "flight", "kinds",
 ];
 
 /// A typed argument of a [`Message`].

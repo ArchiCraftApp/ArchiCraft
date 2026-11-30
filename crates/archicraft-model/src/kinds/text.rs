@@ -20,7 +20,7 @@ use crate::project::{DefaultsSlot, Project};
 use crate::storey::StoreyList;
 use crate::template::{TEXT_STYLES, TemplateContext};
 use crate::text::{AnchorPos, TextStyle, upright};
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformClass, TransformContext, TransformError, TransformSupport, Transformed};
 use crate::validate;
 
 /// A plain text block (ANN-007).
@@ -196,6 +196,7 @@ impl Kind for Text {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
         part_roles: &[],
+        transforms: TransformSupport::PLAN_RIGID,
     };
 
     type Part = NoPart;
@@ -242,26 +243,28 @@ impl Kind for Text {
     /// that direction would read upside down, the opposite way with its left
     /// and right swapped; the anchor position swaps with them, so the block
     /// stays on the mirrored anchor. The style's alignment stays.
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
-        self.anchor = transform.apply(self.anchor);
-        if transform.is_translation() {
-            return Ok(());
+    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        let mut text = self.clone();
+        text.anchor = plan.transform_point2(text.anchor);
+        if t.class() == TransformClass::PlanTranslation {
+            return Ok(Transformed::new(text));
         }
-        if !transform.is_mirror() {
-            let turned = transform.apply_vector(DVec2::X);
-            self.angle += turned.y.atan2(turned.x);
-            return Ok(());
+        if !super::reverses(&plan) {
+            let turned = plan.transform_vector2(DVec2::X);
+            text.angle += turned.y.atan2(turned.x);
+            return Ok(Transformed::new(text));
         }
-        let reading = transform.apply_vector(DVec2::from_angle(upright(self.angle)));
+        let reading = plan.transform_vector2(DVec2::from_angle(upright(text.angle)));
         let angle = reading.y.atan2(reading.x);
         if (upright(angle) - angle).abs() < std::f64::consts::FRAC_PI_2 {
-            self.angle = angle;
-            self.anchor_pos = self.anchor_pos.flipped_across_height();
+            text.angle = angle;
+            text.anchor_pos = text.anchor_pos.flipped_across_height();
         } else {
-            self.angle = upright(angle);
-            self.anchor_pos = self.anchor_pos.flipped_across_width();
+            text.angle = upright(angle);
+            text.anchor_pos = text.anchor_pos.flipped_across_width();
         }
-        Ok(())
+        Ok(Transformed::new(text))
     }
 
     fn vertical_extent(&self, home: StoreyId, storeys: &StoreyList) -> Option<(f64, f64)> {
