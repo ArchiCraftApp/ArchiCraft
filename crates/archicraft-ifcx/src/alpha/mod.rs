@@ -8,4 +8,5 @@ pub(crate) mod profiles;
 pub mod reader;
 pub mod relations;
 pub mod schema;
+pub(crate) mod shape;
 pub mod writer;

@@ -37,6 +37,12 @@ pub const PROJECT: &str = "archicraft::project";
 pub const STOREY: &str = "archicraft::storey";
 pub const ELEMENT: &str = "archicraft::element";
 
+/// The standard attributes the reader reads of a node: its IFC class, of
+/// which it reads the `code`, its name and its description.
+pub(crate) const CLASS: &str = "bsi::ifc::class";
+pub(crate) const NAME: &str = "bsi::ifc::prop::Name";
+pub(crate) const DESCRIPTION: &str = "bsi::ifc::prop::Description";
+
 /// The key of the group counter among the name counters (ELM-015).
 pub const GROUP_COUNTER: &str = "group";
 
@@ -343,6 +349,49 @@ fn project(present: &[&dyn Codec]) -> Value {
     ])
 }
 
+/// A storey's elevation and height, and the height of its own cut plane
+/// when it has one.
+fn storey() -> Value {
+    object(&[
+        ("elevation", length()),
+        ("height", length()),
+        ("cutPlaneHeight", optional(length())),
+    ])
+}
+
+/// An element node's common data, with its kind among those of `codecs`,
+/// and the element's own name when its node shows another (SPC-001).
+fn element(codecs: &[&dyn Codec]) -> Value {
+    let mut fields = element_data(codecs.iter().map(|c| c.tag().code()));
+    fields.push(("name", optional(string())));
+    object(&fields)
+}
+
+/// The description of every attribute the reader reads, by attribute ID
+/// (NFR-SEC-003, [`super::shape`]): the `archicraft::` attributes as
+/// [`declarations`] declares them for every kind this build has, and the
+/// class code, name and description of a node. A damaged file may hold an
+/// element of any kind as a node or as an annotation entry, and the reader
+/// reads it either way, so this declares the attribute of every kind and
+/// every kind's members in an entry. The reader reads no member that these
+/// do not declare; of the tool defaults it also names the members that are
+/// no tool (`ifcx-tool-unknown`), which [`super::shape`] keeps as keys.
+pub(crate) fn read_by_reader() -> Vec<(&'static str, Value)> {
+    let codecs = kinds::CODECS;
+    let mut read = vec![
+        (PROJECT, project(codecs)),
+        (STOREY, storey()),
+        (ELEMENT, element(codecs)),
+        (annotations::ATTRIBUTE, annotations::schema(codecs)),
+        (relations::ATTRIBUTE, relations::schema()),
+        (CLASS, object(&[("code", string())])),
+        (NAME, string()),
+        (DESCRIPTION, string()),
+    ];
+    read.extend(codecs.iter().map(|codec| (codec.attribute(), codec.schema())));
+    read
+}
+
 /// The `schemas` section of a file that stores the kinds `present`, in
 /// registry order (IFX-061): the project, the storey, the common element
 /// data, the attribute of each present kind that has a codec other than a
@@ -362,19 +411,8 @@ pub fn declarations(present: &[KindTag], relations: bool) -> IndexMap<String, Va
         present.iter().copied().partition(|c| annotations::entry_kind(c.tag()));
     let mut schemas = IndexMap::new();
     schemas.insert(PROJECT.to_owned(), json!({"value": project(&present)}));
-    schemas.insert(
-        STOREY.to_owned(),
-        json!({"value": object(&[
-            ("elevation", length()),
-            ("height", length()),
-            ("cutPlaneHeight", optional(length())),
-        ])}),
-    );
-    // An element node's common data, and the element's own name when its
-    // node shows another (SPC-001).
-    let mut element = element_data(nodes.iter().map(|c| c.tag().code()));
-    element.push(("name", optional(string())));
-    schemas.insert(ELEMENT.to_owned(), json!({"value": object(&element)}));
+    schemas.insert(STOREY.to_owned(), json!({"value": storey()}));
+    schemas.insert(ELEMENT.to_owned(), json!({"value": element(&nodes)}));
     for codec in &nodes {
         schemas.insert(codec.attribute().to_owned(), json!({"value": codec.schema()}));
     }

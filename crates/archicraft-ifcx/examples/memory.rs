@@ -21,7 +21,10 @@
 //! attribute (archicraft-k9w2): a body mesh, by default of 450,000 points
 //! (22.5 MB); `memory large <out> mesh-format-1 [points]` the frozen file of
 //! format 1 with such a mesh, which opening migrates (archicraft-uvi9j);
-//! `memory load` opens either.
+//! `memory large <out> unread-wall [points]` and `unread-project` the golden
+//! file whose first wall's, or the project's, attribute has a member that
+//! nothing reads, such a mesh (archicraft-rvz9c); `memory load` opens any
+//! of them.
 
 #[path = "../tests/memory_probe/mod.rs"]
 mod memory_probe;
@@ -36,8 +39,8 @@ use memory_probe::CountingAllocator;
 #[global_allocator]
 static HEAP: CountingAllocator = CountingAllocator;
 
-const USAGE: &str = "usage: memory repro <out> [slabs, default 400] | memory large <out> mesh|mesh-format-1 [points] \
-     | memory save <in> <out> [--indented] | memory load <in>";
+const USAGE: &str = "usage: memory repro <out> [slabs, default 400] \
+     | memory large <out> mesh|mesh-format-1|unread-wall|unread-project [points] | memory save <in> <out> [--indented] | memory load <in>";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -92,6 +95,14 @@ fn main() -> Result<()> {
             let (build, default): (fn(usize) -> Vec<u8>, usize) = match *attribute {
                 "mesh" => (memory_probe::large_mesh, 450_000),
                 "mesh-format-1" => (memory_probe::large_mesh_of_format_1, 450_000),
+                "unread-wall" => (
+                    |points| memory_probe::unread_member("archicraft::wall", "", points),
+                    450_000,
+                ),
+                "unread-project" => (
+                    |points| memory_probe::unread_member("archicraft::project", "", points),
+                    450_000,
+                ),
                 _ => return Err(USAGE.into()),
             };
             let points = match rest {

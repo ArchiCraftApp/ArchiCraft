@@ -1,10 +1,10 @@
 //! Memory of saving and opening (NFR-SEC-003, archicraft-4rrc): the writer
 //! holds the output and one node at a time, the reader the file's bytes and
-//! one attribute that it reads at a time as a JSON tree, never a tree of the
-//! whole file, validation checks attribute values without trees
-//! (archicraft-k9w2) and a migration parses only the attributes it changes
-//! (archicraft-uvi9j), so a valid project that saves to tens of megabytes
-//! does not need gigabytes.
+//! one attribute that it reads at a time as a JSON tree of the members it
+//! reads (archicraft-rvz9c), never a tree of the whole file, validation
+//! checks attribute values without trees (archicraft-k9w2) and a migration
+//! parses only the attributes it changes (archicraft-uvi9j), so a valid
+//! project that saves to tens of megabytes does not need gigabytes.
 //! docs/testing.md (Fuzzing) records the measurements of the full-size input
 //! (`examples/memory.rs`).
 
@@ -203,6 +203,40 @@ fn loading_a_file_with_one_large_attribute_builds_no_tree_of_it() {
         bytes.len(),
         peak as f64 / bytes.len() as f64
     );
+}
+
+/// NFR-SEC-003: opening a file whose attribute that the reader reads, a
+/// wall's parameters, the project or a material record in it, has a member
+/// that no schema declares, a body mesh of more than 20 MB of text, needs a
+/// peak heap of at most [`LOAD_FACTOR`] times the file beyond its bytes, and
+/// the project read is the one without that member: the reader skips the
+/// members it does not read without a tree of them (archicraft-rvz9c), where
+/// it parsed the whole attribute before.
+#[test]
+fn loading_a_file_with_a_large_unread_member_builds_no_tree_of_it() {
+    let _serial = MEASURING.lock().unwrap_or_else(|e| e.into_inner());
+    let plain = archicraft_ifcx::load(&golden_compact()).expect("the golden file loads");
+    let places = [
+        ("archicraft::wall", ""),
+        ("archicraft::project", ""),
+        ("archicraft::project", "/materials/0"),
+    ];
+    for (id, pointer) in places {
+        let bytes = memory_probe::unread_member(id, pointer, MESH_POINTS);
+        assert!(bytes.len() > LARGE_ATTRIBUTE, "the file has only {} bytes", bytes.len());
+        let before = memory_probe::start();
+        let outcome = archicraft_ifcx::load(&bytes).expect("the file loads");
+        let peak = memory_probe::peak() - before;
+        assert!(outcome.problems.is_empty(), "{id}{pointer}: {:?}", outcome.problems);
+        assert_eq!(outcome.project, plain.project, "{id}{pointer}");
+        assert!(
+            peak <= LOAD_FACTOR * bytes.len(),
+            "loading {} bytes with a large member in {id}{pointer} needed a peak of {peak} bytes, {:.3} times the \
+             file",
+            bytes.len(),
+            peak as f64 / bytes.len() as f64
+        );
+    }
 }
 
 /// NFR-SEC-003, IFX-062: opening a file of format 1 whose one attribute, a
