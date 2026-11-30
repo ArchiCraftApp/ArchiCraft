@@ -4,9 +4,10 @@
 
 use archicraft_model::validate::validate_ring;
 use archicraft_model::{Element, Message, Project, Wall};
+use geo::MultiPolygon;
 use glam::DVec2;
 
-use super::{EvalContext, GeometryKind};
+use super::{EvalContext, GeometryKind, polygon};
 use crate::GeometryError;
 use crate::evaluate::{BodyPart, ElementGeometry};
 use crate::extrude::extrude;
@@ -83,6 +84,8 @@ impl GeometryKind for Wall {
         Ok((self.base_offset, self.base_offset + (top - bottom)))
     }
 
+    /// The body extruded from [`body_footprint`], which is also its
+    /// footprint in plan (SEL-002).
     fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ElementGeometry, GeometryError> {
         let (bottom, top) = self.local_extent(ctx)?;
         let ring = body_footprint(self, ctx.footprint).map_err(GeometryError::InvalidPolygon)?;
@@ -95,6 +98,7 @@ impl GeometryKind for Wall {
             }],
             axis: vec![self.start.extend(bottom), self.end.extend(bottom)],
             children: Vec::new(),
+            footprint: MultiPolygon(vec![polygon(&ring, &[])]),
         })
     }
 }

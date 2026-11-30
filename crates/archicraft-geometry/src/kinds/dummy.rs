@@ -53,6 +53,7 @@ impl GeometryKind for Dummy {
             parts: vec![body(self.origin, far, bottom, top, self.material)?],
             axis: Vec::new(),
             children,
+            ..ElementGeometry::default()
         })
     }
 }

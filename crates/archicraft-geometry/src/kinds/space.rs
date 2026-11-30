@@ -4,8 +4,9 @@
 //! construction elements, so the plan neither cuts nor projects the body.
 
 use archicraft_model::Space;
+use geo::MultiPolygon;
 
-use super::{EvalContext, GeometryKind};
+use super::{EvalContext, GeometryKind, polygon};
 use crate::GeometryError;
 use crate::evaluate::{BodyPart, ElementGeometry};
 use crate::extrude::extrude;
@@ -23,6 +24,7 @@ impl GeometryKind for Space {
             }],
             axis: Vec::new(),
             children: Vec::new(),
+            footprint: MultiPolygon(vec![polygon(&outer, &holes)]),
         })
     }
 }
