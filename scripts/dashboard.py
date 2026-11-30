@@ -157,7 +157,16 @@ def collect_prs():
             raise RuntimeError("gh api graphql: " + ("; ".join(
                 str(e.get("message") if isinstance(e, dict) else e) for e in errors)
                 if errors else "the answer has no repository"))
-        queue = {n["number"]: n for n in repository["pullRequests"]["nodes"]}
+        # The whole repository.pullRequests.nodes[].number path is read with the same plain-words
+        # fallback (archicraft-zu8cd): a pullRequests that is not an object, nodes that are not a
+        # list, a node that is not an object or has no whole number fail like a missing repository.
+        pull_requests = repository.get("pullRequests")
+        nodes = pull_requests.get("nodes") if isinstance(pull_requests, dict) else None
+        if not isinstance(nodes, list) or not all(
+                isinstance(n, dict) and isinstance(n.get("number"), int)
+                and not isinstance(n.get("number"), bool) for n in nodes):
+            raise RuntimeError("gh api graphql: the answer has no pull request numbers")
+        queue = {n["number"]: n for n in nodes}
     except (RuntimeError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         queue, queue_error = None, str(e) or type(e).__name__
     for p in open_prs:
