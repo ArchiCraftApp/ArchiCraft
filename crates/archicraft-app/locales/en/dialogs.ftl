@@ -19,6 +19,13 @@ dlg-about-licence = ArchiCraft is open source, licensed under the Creative Commo
 dlg-about-warranty = To the extent possible, ArchiCraft is provided as is and as available, without warranties of any kind (section 5 of the licence).
 # $url: the address of the source code repository.
 dlg-about-source = Source code: { $url }
+# The button that opens the notices of the components ArchiCraft contains.
+dlg-about-third-party = Third-party licences
+
+## Third-party licences: the notices of the components ArchiCraft contains
+## (THIRD-PARTY.md, which stays English).
+
+dlg-third-party-title = Third-party licences
 # $version: the IFCX version written, for example ifcx_alpha.
 dlg-about-format = Writes { $version } files.
 dlg-about-privacy = Works offline. Sends no data anywhere; crash reports stay on this computer.

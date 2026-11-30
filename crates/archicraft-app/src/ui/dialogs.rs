@@ -54,6 +54,9 @@ impl PreferencesDraft {
     }
 }
 
+/// The id of the Third-party licences window.
+const THIRD_PARTY_WINDOW: &str = "third-party-window";
+
 #[derive(Debug, Default)]
 pub struct Dialogs {
     pub storeys: bool,
@@ -74,6 +77,10 @@ pub struct Dialogs {
     pub about: bool,
     /// The About window's icon, made when the window first opens.
     pub about_icon: Option<about::Icon>,
+    /// Whether the Third-party licences window is open (archicraft-vczo.2).
+    pub third_party: bool,
+    /// The rows of the Third-party licences window, wrapped to its width.
+    pub notices: about::Notices,
     pub problems: bool,
 }
 
@@ -107,6 +114,7 @@ impl Dialogs {
         self.settings_window(ctx, ws);
         self.shortcuts_window(ctx);
         self.about_window(ctx);
+        self.third_party_window(ctx);
         self.preferences_window(ctx, &ws.prefs)
     }
 
@@ -672,12 +680,31 @@ impl Dialogs {
             return;
         }
         let icon = about::Icon::texture(&mut self.about_icon, ctx, ctx.pixels_per_point()).cloned();
-        egui::Window::new(tr!("dlg-about-title"))
+        let shown = egui::Window::new(tr!("dlg-about-title"))
             .id(Id::new("about-window"))
             .open(&mut self.about)
             .resizable(false)
             .default_width(about::WIDTH)
-            .show(ctx, |ui| about::contents(ui, icon.as_ref()));
+            .show(ctx, |ui| about::contents(ui, icon.as_ref(), &mut self.third_party));
+        if shown.and_then(|window| window.inner) == Some(true) {
+            // Already open behind another window: bring it to the front.
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, Id::new(THIRD_PARTY_WINDOW)));
+        }
+    }
+
+    /// The Third-party licences window, opened from the About window: the
+    /// notices of the components the program contains, THIRD-PARTY.md
+    /// (archicraft-vczo.2). Its title comes from the catalogue; the
+    /// document stays English.
+    fn third_party_window(&mut self, ctx: &Context) {
+        if !self.third_party {
+            return;
+        }
+        egui::Window::new(tr!("dlg-third-party-title"))
+            .id(Id::new(THIRD_PARTY_WINDOW))
+            .open(&mut self.third_party)
+            .default_size(about::NOTICES_SIZE)
+            .show(ctx, |ui| about::notices(ui, &mut self.notices));
     }
 
     /// The Preferences window. Its numbers use the number format of
