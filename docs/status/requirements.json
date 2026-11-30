@@ -737,7 +737,7 @@
       "status": "partial",
       "remaining_effort": "S",
       "evidence": "",
-      "gap": "'Show in 3D' does not zoom to the selection; no 'show selection in plan' command from 3D (would need to pick the storey of the selection and zoom)",
+      "gap": "The selection is kept when switching views (the_selection_survives_switching_views_and_clears_in_3d, crates/archicraft-app/tests/selection.rs); missing: 'Show in 3D' does not zoom to the selection, and there is no 'show selection in plan' command from 3D (would need to pick the storey of the selection and zoom).",
       "depends_on": []
     },
     {
@@ -1287,7 +1287,7 @@
       "status": "partial",
       "remaining_effort": "M",
       "evidence": "",
-      "gap": "No option limiting picking to edges and nodes. Esc does not clear the selection while a 3D view is active: Esc reaches the selection only through handle_keys and apply of the plan (crates/archicraft-app/src/views/plan.rs:1604, crates/archicraft-app/src/views/plan.rs:1584), which run for the active plan pane only; the 3D view handles no keys. In 3D, clicks pick bodies by ray (pick, crates/archicraft-app/src/views/view3d.rs:123), not edges or nodes. Elements drawn only projected (e.g. the default slab below the 1.10 m cut plane) are picked only within the tolerance of their projected lines, not by clicking inside their area (PlanDrawing::pick, crates/archicraft-geometry/src/plan.rs:396, tests containment for cut polygons only).",
+      "gap": "No option limiting picking to edges and nodes. In 3D, clicks pick bodies by ray (pick, crates/archicraft-app/src/views/view3d.rs), not edges or nodes. Elements drawn only projected (e.g. the default slab below the 1.10 m cut plane) are picked only within the tolerance of their projected lines, not by clicking inside their area (PlanDrawing::pick, crates/archicraft-geometry/src/plan.rs, tests containment for cut polygons only).",
       "depends_on": []
     },
     {
@@ -1344,10 +1344,10 @@
       "id": "SEL-007",
       "priority": "M",
       "section": "4.7",
-      "status": "partial",
-      "remaining_effort": "S",
-      "evidence": "",
-      "gap": "'Hidden by view filters' cannot be honoured because no view filters exist; Project::is_visible checks only the layer (crates/archicraft-model/src/project.rs:468). Needs a view-aware visibility predicate once VIEW filters arrive.",
+      "status": "done",
+      "remaining_effort": "none",
+      "evidence": "Done: Workspace::is_selectable (crates/archicraft-app/src/workspace.rs) lets an element be selected in a pane only when its layer is visible and the pane's ViewFilter (crates/archicraft-app/src/views/filter.rs, AcceptAll by default, set per pane with Workspace::set_view_filter) accepts it; plan picking and hover (plan::pick), 3D picking and hover (view3d::pick_in), clicks, area selection, Select all and group expansion all go through it. prune_selection drops elements hidden by their layer or deleted; an element hidden only by one pane's filter stays selected and is not highlighted there. Locked elements are selectable but not editable: Workspace::editable_subset splits a selection into editable ids and lock reasons, and Delete uses it; commands reject locked elements (command.rs). Test: `a_view_filter_keeps_its_pane_from_selecting_what_it_hides`, `an_element_on_a_hidden_layer_is_pruned_from_the_selection`, `a_locked_element_is_selectable_but_not_editable`, `editable_subset_splits_a_mixed_selection_and_names_the_locked` (workspace.rs).",
+      "gap": "",
       "depends_on": []
     },
     {

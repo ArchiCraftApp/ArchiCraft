@@ -927,7 +927,7 @@ pub(crate) mod tests {
             pending: &[],
             previous: None,
             guides: &[],
-            selection: &ws.selection.iter().copied().collect::<Vec<_>>(),
+            selection: &ws.selection.elements(),
             input: ws.prefs.input,
             expects: Expect::Point,
             tracker: TrackerMode::Relative,

@@ -121,7 +121,13 @@ fn shows(harness: &App, text: &str) -> bool {
 }
 
 fn selection(harness: &mut App) -> HashSet<ElementId> {
-    harness.state_mut().workspace().selection.clone()
+    harness
+        .state_mut()
+        .workspace()
+        .selection
+        .elements()
+        .into_iter()
+        .collect()
 }
 
 /// Step 1 (PRJ-003, UI-011): on a new project the toolbar's first button,

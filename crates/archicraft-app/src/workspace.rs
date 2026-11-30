@@ -1,11 +1,13 @@
 //! Workspace state shared by views and panels: the open document, the active
 //! tool, the selection, and per-view state.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use archicraft_model::{Command, CommandError, ElementId, ElementKind, GroupId, KindTag, Message, StoreyId, ViewId};
+use archicraft_model::{
+    Command, CommandError, Element, ElementId, ElementKind, GroupId, KindTag, Message, Selection, StoreyId, ViewId,
+};
 
 use crate::commands::{CommandId, Keymap, Origin, Target};
 use crate::document::Document;
@@ -13,6 +15,7 @@ use crate::input::{Frame2d, InputConsumer, PointInput, SnapIndex};
 use crate::persistence::prefs::Preferences;
 use crate::tools::{TextEditor, ToolKind, ToolState, UserOriginTool};
 use crate::tr;
+use crate::views::filter::{AcceptAll, ViewFilter};
 use crate::views::plan::PlanViewState;
 use crate::views::render3d::{GpuScene, Renderer3d};
 use crate::views::transfer::TransferState;
@@ -107,9 +110,11 @@ pub struct SceneKey {
 
 impl SceneKey {
     /// The scene every 3D view shows: the selection is the one of the plans,
-    /// so it stays synchronised between views (UI-007).
+    /// so it stays synchronised between views (UI-007). Its elements are
+    /// sorted, so that the order they were selected in does not rebuild the
+    /// scene.
     pub fn of(ws: &Workspace) -> Self {
-        let mut selection: Vec<ElementId> = ws.selection.iter().copied().collect();
+        let mut selection = ws.selection.elements();
         selection.sort();
         Self {
             revision: ws.doc.project.revision,
@@ -134,7 +139,14 @@ pub struct Workspace {
     /// Point input for the active tool: typed values and the last cursor
     /// position (INP-001).
     pub input: PointInput,
-    pub selection: HashSet<ElementId>,
+    /// The selected elements and parts (SEL-008), shared by all views so
+    /// that switching views keeps it (VIEW-045). Selection changes are no
+    /// undo steps.
+    pub selection: Selection,
+    /// The view filter of each pane that has one (SEL-007); the others
+    /// accept every element. Kept here rather than in the panes' states,
+    /// which a pane takes out of the workspace while it runs its frame.
+    view_filters: HashMap<Pane, Arc<dyn ViewFilter>>,
     /// Groups are suspended: a click selects the member alone (ELM-015).
     /// Session state, not saved with the project.
     pub groups_suspended: bool,
@@ -181,7 +193,8 @@ impl Workspace {
             active_consumer: Consumer::Tool,
             frames: InputFrames::default(),
             input: PointInput::default(),
-            selection: HashSet::new(),
+            selection: Selection::new(),
+            view_filters: HashMap::new(),
             groups_suspended: false,
             hover: None,
             hover_3d: None,
@@ -209,7 +222,8 @@ impl Workspace {
         // An open text editor belongs to the replaced project (ANN-007).
         self.tool.editor = None;
         self.frames = InputFrames::default();
-        self.selection.clear();
+        self.selection = Selection::new();
+        self.view_filters.clear();
         self.hover = None;
         self.hover_3d = None;
         self.plan_views.clear();
@@ -452,12 +466,20 @@ impl Workspace {
         self.prune_selection();
     }
 
-    /// Drops selected elements that no longer exist or are hidden
-    /// (SEL-007).
+    /// Drops selected elements that no longer exist or are hidden by their
+    /// layer, and the parts their elements no longer have (SEL-007,
+    /// SEL-008). An element that only a view filter hides stays selected:
+    /// another view may show it.
     pub fn prune_selection(&mut self) {
         let project = &self.doc.project;
+        self.selection.retain_valid(project);
+        if let Some(edit) = self.selection.edit_mode()
+            && !project.element(edit.element).is_some_and(|e| project.is_visible(e))
+        {
+            self.selection.leave_edit();
+        }
         self.selection
-            .retain(|id| project.element(*id).is_some_and(|e| project.is_visible(e)));
+            .retain_elements(|id| project.element(id).is_some_and(|e| project.is_visible(e)));
         if self.hover.is_some_and(|id| project.element(id).is_none()) {
             self.hover = None;
         }
@@ -469,80 +491,154 @@ impl Workspace {
         }
     }
 
+    /// The view filter of `pane` (SEL-007): the one set for it, or
+    /// [`AcceptAll`].
+    pub fn view_filter(&self, pane: Pane) -> &dyn ViewFilter {
+        self.view_filters
+            .get(&pane)
+            .map_or(&AcceptAll, |filter| filter.as_ref())
+    }
+
+    /// Gives `pane` the view filter `filter` (SEL-007). The selection stays:
+    /// what the filter hides is no longer drawn or picked in that pane, but
+    /// other panes may still show it.
+    pub fn set_view_filter(&mut self, pane: Pane, filter: Arc<dyn ViewFilter>) {
+        self.view_filters.insert(pane, filter);
+    }
+
+    /// Whether `element` can be selected in `pane` (SEL-007): its layer is
+    /// visible and the pane's view filter accepts it. Locked elements are
+    /// selectable; locking rejects edits, not selection (ELM-013).
+    pub fn is_selectable(&self, element: &Element, pane: Pane) -> bool {
+        let project = &self.doc.project;
+        project.is_visible(element) && self.view_filter(pane).accepts(element, project)
+    }
+
+    /// Whether the element `id` exists and can be selected in `pane`, or,
+    /// without a pane, is not hidden by its layer (SEL-007).
+    fn selectable(&self, id: ElementId, pane: Option<Pane>) -> bool {
+        let project = &self.doc.project;
+        project.element(id).is_some_and(|e| match pane {
+            Some(pane) => self.is_selectable(e, pane),
+            None => project.is_visible(e),
+        })
+    }
+
     /// The selection in model order, for stable display.
     pub fn selected_ids(&self) -> Vec<ElementId> {
         self.doc
             .project
             .elements
             .keys()
-            .filter(|id| self.selection.contains(id))
+            .filter(|id| self.selection.contains_element(**id))
             .copied()
             .collect()
     }
 
-    /// What a selection of `ids` covers (ELM-015): each grouped element
-    /// stands for the members of its outermost group, unless groups are
-    /// suspended ([`Project::expand_groups`]). Members hidden by their layer
-    /// are left out, so that a group does not select what the views do not
-    /// show (SEL-007); locked members are selected like the others, since
-    /// locking rejects edits, not selection (ELM-013). Every selection path
-    /// goes through here, so all of them treat groups alike.
-    ///
-    /// [`Project::expand_groups`]: archicraft_model::Project::expand_groups
-    pub fn expand_groups(&self, ids: &[ElementId]) -> Vec<ElementId> {
-        if self.groups_suspended {
-            return ids.to_vec();
-        }
+    /// Splits `ids` into the elements that can be edited and the reasons,
+    /// one per locked element, why the others cannot (ELM-013, SEL-007):
+    /// locked elements are selectable but not editable. Ids of missing
+    /// elements are in neither list. Deleting uses it, and so will the
+    /// transform, resize and cut actions.
+    pub fn editable_subset(&self, ids: &[ElementId]) -> (Vec<ElementId>, Vec<String>) {
         let project = &self.doc.project;
-        project
-            .expand_groups(ids)
-            .into_iter()
-            .filter(|id| project.element(*id).is_some_and(|e| project.is_visible(e)))
-            .collect()
+        let (mut editable, mut reasons) = (Vec::new(), Vec::new());
+        for element in ids.iter().filter_map(|id| project.element(*id)) {
+            match project.edit_lock_reason(element) {
+                Some(reason) => reasons.push(self.render(&reason)),
+                None => editable.push(element.id),
+            }
+        }
+        (editable, reasons)
     }
 
-    /// Selects what a click on `hit` selects (SEL-001, ELM-015): the element
-    /// with its group alone, or with `toggle` (Shift) the element and its
-    /// group added to the selection, or removed from it if the element was
-    /// selected. A click on nothing clears the selection unless it toggles.
-    pub fn click_select(&mut self, hit: Option<ElementId>, toggle: bool) {
-        let Some(id) = hit else {
+    /// What a selection of `ids` in `pane` covers (ELM-015): each grouped
+    /// element stands for the members of its outermost group, unless groups
+    /// are suspended ([`Project::expand_groups`]). Members `pane` does not
+    /// let select, hidden by their layer or by the pane's view filter, are
+    /// left out, so that a group does not select what the view does not
+    /// show (SEL-007); without a pane only the layer counts. Locked members
+    /// are selected like the others, since locking rejects edits, not
+    /// selection (ELM-013). Every selection path goes through here, so all
+    /// of them treat groups alike.
+    ///
+    /// [`Project::expand_groups`]: archicraft_model::Project::expand_groups
+    pub fn expand_groups(&self, ids: &[ElementId], pane: Option<Pane>) -> Vec<ElementId> {
+        let expanded = if self.groups_suspended {
+            ids.to_vec()
+        } else {
+            self.doc.project.expand_groups(ids)
+        };
+        expanded.into_iter().filter(|id| self.selectable(*id, pane)).collect()
+    }
+
+    /// Selects what a click on `hit` in `pane` selects (SEL-001, ELM-015):
+    /// the element with its group alone, or with `toggle` (Shift) the
+    /// element and its group added to the selection, or removed from it if
+    /// the element was selected. A click on nothing, or on what `pane` does
+    /// not let select (SEL-007), clears the selection unless it toggles
+    /// (SEL-002).
+    pub fn click_select(&mut self, pane: Pane, hit: Option<ElementId>, toggle: bool) {
+        let Some(id) = hit.filter(|id| self.selectable(*id, Some(pane))) else {
             if !toggle {
                 self.selection.clear();
             }
             return;
         };
-        let covered = self.expand_groups(&[id]);
+        let covered = self.expand_groups(&[id], Some(pane));
         if !toggle {
             self.selection.clear();
         }
-        if toggle && self.selection.contains(&id) {
-            for id in &covered {
-                self.selection.remove(id);
-            }
+        if toggle && self.selection.contains_element(id) {
+            self.selection.retain_elements(|id| !covered.contains(&id));
         } else {
             self.selection.extend(covered);
         }
     }
 
-    /// Selects the elements an area selection caught (SEL-003), added to
-    /// the selection with `add` (Shift). A group is selected whole once one
-    /// of its members is caught, also when the area selects only what lies
-    /// fully inside it (ELM-015).
-    pub fn select_area(&mut self, caught: &[ElementId], add: bool) {
-        let covered = self.expand_groups(caught);
+    /// Selects the elements an area selection in `pane` caught (SEL-003),
+    /// added to the selection with `add` (Shift), except those `pane` does
+    /// not let select (SEL-007). A group is selected whole once one of its
+    /// members is caught, also when the area selects only what lies fully
+    /// inside it (ELM-015).
+    pub fn select_area(&mut self, pane: Pane, caught: &[ElementId], add: bool) {
+        let caught: Vec<ElementId> = caught
+            .iter()
+            .copied()
+            .filter(|id| self.selectable(*id, Some(pane)))
+            .collect();
+        let covered = self.expand_groups(&caught, Some(pane));
         if !add {
             self.selection.clear();
         }
         self.selection.extend(covered);
     }
 
-    /// Selects `id` with its group before a context menu opens on it,
-    /// unless it is selected already (UI-005, ELM-015).
-    pub fn select_for_menu(&mut self, id: ElementId) {
-        if !self.selection.contains(&id) {
-            self.click_select(Some(id), false);
+    /// Selects `id` with its group before a context menu in `pane` opens on
+    /// it, unless it is selected already (UI-005, ELM-015).
+    pub fn select_for_menu(&mut self, pane: Pane, id: ElementId) {
+        if !self.selection.contains_element(id) {
+            self.click_select(pane, Some(id), false);
         }
+    }
+
+    /// Selects the elements `ids` alone, without their groups, for a
+    /// selection made outside the views, such as a click on a problem
+    /// (SEL-007): the active pane's view filter applies.
+    pub fn select_ids(&mut self, ids: &[ElementId]) {
+        let pane = self.active_pane;
+        let ids: Vec<ElementId> = ids.iter().copied().filter(|id| self.selectable(*id, pane)).collect();
+        self.selection.clear();
+        self.selection.extend(ids);
+    }
+
+    /// The workspace rung of the Esc ladder (SEL-002, INP-003): clears the
+    /// selection. Returns whether anything was selected. Plan and 3D views
+    /// call it once Esc found nothing else to cancel.
+    pub fn clear_selection(&mut self) -> bool {
+        let had = !self.selection.is_empty();
+        self.selection.clear();
+        had
     }
 
     /// The groups and ungrouped elements the selection consists of
@@ -562,19 +658,22 @@ impl Workspace {
     }
 
     /// Groups the selection (ELM-015), one undo step, and selects the new
-    /// group.
+    /// group as far as the active pane lets select it (SEL-007).
     pub fn group_selection(&mut self) {
         let group = GroupId::new();
         if self.execute(Command::Group {
             group,
             elements: self.selected_ids(),
         }) {
-            let project = &self.doc.project;
-            self.selection = project
+            let pane = self.active_pane;
+            let members: Vec<ElementId> = self
+                .doc
+                .project
                 .group_members(group)
                 .into_iter()
-                .filter(|id| project.element(*id).is_some_and(|e| project.is_visible(e)))
+                .filter(|id| self.selectable(*id, pane))
                 .collect();
+            self.selection = members.into_iter().collect();
         }
     }
 
@@ -594,13 +693,8 @@ impl Workspace {
 
     /// Deletes the selected elements that are editable (ELM-013).
     pub fn delete_selection(&mut self) {
-        let project = &self.doc.project;
-        let ids: Vec<ElementId> = self
-            .selected_ids()
-            .into_iter()
-            .filter(|id| project.element(*id).is_some_and(|e| project.is_editable(e)))
-            .collect();
-        let locked = self.selection.len() - ids.len();
+        let (ids, reasons) = self.editable_subset(&self.selected_ids());
+        let locked = reasons.len();
         if ids.is_empty() {
             if locked > 0 {
                 self.error(tr!("status-selection-locked"));
@@ -619,25 +713,27 @@ impl Workspace {
         }
     }
 
-    /// Selects every visible element of the active tool's kind on the active
+    /// Selects every element of the active tool's kind on the active
     /// storey, or of every kind with the selection and the measure tool
-    /// (SEL-004), with the groups they belong to (ELM-015).
+    /// (SEL-004), with the groups they belong to (ELM-015), as far as the
+    /// active pane lets select them (SEL-007).
     pub fn select_all(&mut self) {
         let project = &self.doc.project;
         let kind = self.tool.kind.element_kind();
-        let storey = match self.active_pane {
+        let pane = self.active_pane;
+        let storey = match pane {
             Some(Pane::Plan(s)) => Some(s),
             _ => None,
         };
         let ids: Vec<ElementId> = project
             .elements
             .values()
-            .filter(|e| project.is_visible(e))
             .filter(|e| storey.is_none_or(|s| e.storey == s))
             .filter(|e| kind.is_none_or(|k| e.tag() == k))
             .map(|e| e.id)
+            .filter(|id| self.selectable(*id, pane))
             .collect();
-        self.selection = self.expand_groups(&ids).into_iter().collect();
+        self.selection = self.expand_groups(&ids, pane).into_iter().collect();
         let count = self.selection.len();
         self.info(tr!(
             "status-selected",
@@ -746,6 +842,209 @@ mod tests {
         ws.selection = ws.doc.project.elements.keys().copied().collect();
         ws.delete_selection();
         assert_eq!(status_text(&ws), "The selected elements are locked.");
+    }
+
+    /// A view filter that hides slabs, as a 3D view restricted by kind
+    /// would (VIEW-041).
+    #[derive(Debug)]
+    struct NoSlabs;
+
+    impl ViewFilter for NoSlabs {
+        fn accepts(&self, element: &Element, _: &archicraft_model::Project) -> bool {
+            element.as_slab().is_none()
+        }
+
+        fn generation(&self) -> u64 {
+            1
+        }
+    }
+
+    /// A wall along y = 0 from x = 0 to 4 on a 6 m x 4 m slab from (-1, -2),
+    /// both on the ground storey; returns (wall, slab).
+    fn wall_on_slab(ws: &mut Workspace) -> (ElementId, ElementId) {
+        let [wall] = add_walls(ws, [0], false)[..] else {
+            unreachable!()
+        };
+        let outline = vec![
+            DVec2::new(-1.0, -2.0),
+            DVec2::new(5.0, -2.0),
+            DVec2::new(5.0, 2.0),
+            DVec2::new(-1.0, 2.0),
+        ];
+        let slab = ws.doc.project.new_slab(ws.active_storey, outline, Vec::new(), 0);
+        let id = slab.id;
+        assert!(ws.execute(Command::AddElements(vec![slab])));
+        (wall, id)
+    }
+
+    /// What a click at `world` in the plan of `storey` picks.
+    fn plan_pick(ws: &mut Workspace, storey: StoreyId, world: DVec2) -> Vec<ElementId> {
+        let plan = ws.doc.plan(storey);
+        crate::views::plan::pick(ws, &plan, (&[], &[]), world, egui::Pos2::ZERO, 0.05)
+    }
+
+    /// What a ray straight down onto `(x, y)` picks in the 3D view `view`.
+    fn pick_3d(ws: &mut Workspace, view: ViewId, x: f64, y: f64) -> Option<ElementId> {
+        let geometry = ws.doc.geometry();
+        let origin = archicraft_model::glam::DVec3::new(x, y, 50.0);
+        crate::views::view3d::pick_in(ws, view, &geometry, origin, -archicraft_model::glam::DVec3::Z).map(|(id, _)| id)
+    }
+
+    /// SEL-007: a view filter that rejects slabs keeps them from plan
+    /// picking, 3D picking, clicks, area selection and Select all in its own
+    /// pane, while another pane still selects them.
+    #[test]
+    fn a_view_filter_keeps_its_pane_from_selecting_what_it_hides() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let (wall, slab) = wall_on_slab(&mut ws);
+        let storey = ws.active_storey;
+        let plan = Pane::Plan(storey);
+        let (filtered_3d, open_3d) = (ViewId::new(), ViewId::new());
+        // The slab's east edge, away from the wall.
+        let edge = DVec2::new(5.0, 0.0);
+        assert_eq!(
+            plan_pick(&mut ws, storey, edge),
+            [slab],
+            "without a filter the plan picks the slab"
+        );
+
+        ws.set_view_filter(plan, Arc::new(NoSlabs));
+        ws.set_view_filter(Pane::View3d(filtered_3d), Arc::new(NoSlabs));
+        assert!(
+            plan_pick(&mut ws, storey, edge).is_empty(),
+            "the plan's filter hides the slab"
+        );
+        assert_eq!(plan_pick(&mut ws, storey, DVec2::new(2.0, 0.0)), [wall]);
+        // Inside the slab, away from the wall: the filtered view's ray
+        // passes the slab, the other view's hits it.
+        assert_eq!(pick_3d(&mut ws, filtered_3d, 2.0, 1.0), None);
+        assert_eq!(pick_3d(&mut ws, open_3d, 2.0, 1.0), Some(slab));
+        assert_eq!(pick_3d(&mut ws, filtered_3d, 2.0, 0.0), Some(wall));
+
+        let slab_element = ws.doc.project.element(slab).unwrap().clone();
+        assert!(!ws.is_selectable(&slab_element, plan));
+        assert!(ws.is_selectable(&slab_element, Pane::View3d(open_3d)));
+        ws.click_select(plan, Some(slab), false);
+        assert!(
+            ws.selection.is_empty(),
+            "a click in the filtered pane does not select the slab"
+        );
+        ws.select_area(plan, &[wall, slab], false);
+        assert_eq!(ws.selection.elements(), [wall]);
+
+        ws.active_pane = Some(plan);
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall]);
+        ws.active_pane = Some(Pane::View3d(filtered_3d));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall]);
+        ws.active_pane = Some(Pane::View3d(open_3d));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall, slab]);
+        ws.click_select(Pane::View3d(open_3d), Some(slab), false);
+        assert_eq!(ws.selection.elements(), [slab]);
+
+        // Hidden only in some panes, the slab stays selected (SEL-007).
+        ws.prune_selection();
+        assert_eq!(ws.selection.elements(), [slab]);
+    }
+
+    /// SEL-007: an element whose layer is hidden is dropped from the
+    /// selection, parts included, once the layer change ran; one on a
+    /// visible layer stays.
+    #[test]
+    fn an_element_on_a_hidden_layer_is_pruned_from_the_selection() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let (wall, slab) = wall_on_slab(&mut ws);
+        let mut layer = archicraft_model::Layer::new("Hidden");
+        let layer_id = layer.id;
+        assert!(ws.execute(Command::AddLayer(layer.clone())));
+        let mut moved = ws.doc.project.element(wall).unwrap().clone();
+        moved.layer = layer_id;
+        assert!(ws.execute(Command::UpdateElements(vec![moved])));
+        ws.selection = [wall, slab].into_iter().collect();
+        ws.selection.insert(archicraft_model::SelItem::part(
+            wall,
+            archicraft_model::PartRef::Node { ring: 0, index: 0 },
+        ));
+
+        layer.visible = false;
+        assert!(ws.execute(Command::UpdateLayer(layer)));
+        ws.prune_selection();
+        assert_eq!(ws.selection.elements(), [slab]);
+        assert_eq!(ws.selection.len(), 1, "the wall's part went with it");
+        let wall_element = ws.doc.project.element(wall).unwrap().clone();
+        assert!(!ws.is_selectable(&wall_element, Pane::Plan(ws.active_storey)));
+    }
+
+    /// SEL-007, ELM-013: a locked element is selectable, but not editable:
+    /// Delete leaves it and says why.
+    #[test]
+    fn a_locked_element_is_selectable_but_not_editable() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let [locked] = add_walls(&mut ws, [0], true)[..] else {
+            unreachable!()
+        };
+        let pane = Pane::Plan(ws.active_storey);
+        let element = ws.doc.project.element(locked).unwrap().clone();
+        assert!(ws.is_selectable(&element, pane));
+        ws.click_select(pane, Some(locked), false);
+        assert_eq!(ws.selection.elements(), [locked]);
+        let (editable, reasons) = ws.editable_subset(&[locked]);
+        assert!(editable.is_empty());
+        assert_eq!(reasons, [format!("{} is locked.", element.name)]);
+        ws.delete_selection();
+        assert!(ws.doc.project.element(locked).is_some());
+        assert_eq!(status_text(&ws), "The selected elements are locked.");
+    }
+
+    /// ELM-013, SEL-007: editable_subset splits a mixed selection into the
+    /// editable elements, in the given order, and one reason per locked
+    /// element naming it: locked itself or on a locked layer.
+    #[test]
+    fn editable_subset_splits_a_mixed_selection_and_names_the_locked() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let free = add_walls(&mut ws, [0, 1], false);
+        let locked = add_walls(&mut ws, [2], true);
+        let on_locked_layer = add_walls(&mut ws, [3], false);
+        let mut layer = archicraft_model::Layer::new("Frozen");
+        layer.locked = true;
+        assert!(ws.execute(Command::AddLayer(layer.clone())));
+        let mut moved = ws.doc.project.element(on_locked_layer[0]).unwrap().clone();
+        moved.layer = layer.id;
+        assert!(ws.execute(Command::UpdateElements(vec![moved])));
+        let name = |id: ElementId| ws.doc.project.element(id).unwrap().name.clone();
+
+        let ids = [free[1], locked[0], free[0], on_locked_layer[0], ElementId::new()];
+        let (editable, reasons) = ws.editable_subset(&ids);
+        assert_eq!(editable, [free[1], free[0]]);
+        assert_eq!(
+            reasons,
+            [
+                format!("{} is locked.", name(locked[0])),
+                format!("{} is on the locked layer “Frozen”.", name(on_locked_layer[0])),
+            ]
+        );
+    }
+
+    /// SEL-002: the workspace rung of the Esc ladder clears the selection
+    /// and reports whether there was one; it is no undo step.
+    #[test]
+    fn clearing_the_selection_is_no_undo_step() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let mut ids = add_walls(&mut ws, [0], false);
+        ids.extend(add_walls(&mut ws, [1], false));
+        let revision = ws.doc.project.revision;
+        ws.selection = ids.into_iter().collect();
+        assert!(ws.clear_selection());
+        assert!(!ws.clear_selection());
+        assert_eq!(ws.doc.project.revision, revision);
+        ws.undo();
+        assert_eq!(
+            ws.doc.project.elements.len(),
+            1,
+            "undo took back the last wall, not the selection"
+        );
     }
 
     /// UND-003: a chain whose command the project rejects keeps its pending

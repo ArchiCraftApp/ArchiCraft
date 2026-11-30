@@ -2,6 +2,7 @@
 
 pub mod annotation_draw;
 pub mod camera;
+pub mod filter;
 pub mod plan;
 pub mod render3d;
 pub mod transfer;

@@ -73,6 +73,13 @@ impl SelItem {
     }
 }
 
+impl From<ElementId> for SelItem {
+    /// The whole element.
+    fn from(element: ElementId) -> Self {
+        SelItem::element(element)
+    }
+}
+
 /// The edit mode of a compound element (SEL-008): while it is active, the
 /// parts of `element` are selectable instead of whole elements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -154,7 +161,8 @@ impl Selection {
 
     /// Adds `item` at the end. Returns `false`, changing nothing, if it is
     /// already selected or the edit mode rejects it.
-    pub fn insert(&mut self, item: SelItem) -> bool {
+    pub fn insert(&mut self, item: impl Into<SelItem>) -> bool {
+        let item = item.into();
         self.accepts(&item) && self.items.insert(item)
     }
 
@@ -167,18 +175,27 @@ impl Selection {
     /// Removes `item` if it is selected, adds it otherwise (SEL-002's
     /// Shift-click). Returns whether it is selected afterwards; an item the
     /// edit mode rejects stays unselected.
-    pub fn toggle(&mut self, item: SelItem) -> bool {
+    pub fn toggle(&mut self, item: impl Into<SelItem>) -> bool {
+        let item = item.into();
         if self.remove(&item) { false } else { self.insert(item) }
     }
 
     /// Replaces the selection by `item`. Returns `false`, changing nothing,
     /// if the edit mode rejects it.
-    pub fn select_only(&mut self, item: SelItem) -> bool {
+    pub fn select_only(&mut self, item: impl Into<SelItem>) -> bool {
+        let item = item.into();
         if !self.accepts(&item) {
             return false;
         }
         self.items.clear();
         self.items.insert(item)
+    }
+
+    /// Keeps the items of the elements `keep` accepts, in order, and drops
+    /// the others with all their parts (SEL-007: the workspace drops what a
+    /// hidden layer hides). The edit mode stays.
+    pub fn retain_elements(&mut self, mut keep: impl FnMut(ElementId) -> bool) {
+        self.items.retain(|item| keep(item.element));
     }
 
     /// Deselects everything; the edit mode stays.
@@ -268,6 +285,25 @@ impl Selection {
         self.items.clear();
         self.items.insert(SelItem::element(element));
         Some(element)
+    }
+}
+
+impl<T: Into<SelItem>> FromIterator<T> for Selection {
+    /// A selection outside edit mode of the items in iteration order, each
+    /// once.
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        let mut selection = Selection::new();
+        selection.extend(iter);
+        selection
+    }
+}
+
+impl<T: Into<SelItem>> Extend<T> for Selection {
+    /// Inserts each item in iteration order, as [`Selection::insert`] does.
+    fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        for item in iter {
+            self.insert(item);
+        }
     }
 }
 
@@ -498,5 +534,40 @@ mod tests {
         let loaded: Selection = serde_json::from_value(json).unwrap();
         assert_eq!(items(&loaded), [SelItem::part(a, node(0, 0))]);
         assert_eq!(loaded.edit_mode(), Some(EditMode { element: a }));
+    }
+
+    /// SEL-008: an element id stands for the whole element, so selections
+    /// of whole elements collect, extend and insert from ids.
+    #[test]
+    fn element_ids_are_whole_element_items() {
+        let (a, b, c) = (ElementId::new(), ElementId::new(), ElementId::new());
+        let mut selection: Selection = [b, a, b].into_iter().collect();
+        assert_eq!(items(&selection), [SelItem::element(b), SelItem::element(a)]);
+        selection.extend([c, a]);
+        assert_eq!(selection.elements(), [b, a, c]);
+        assert!(!selection.insert(a));
+        assert!(!selection.toggle(c));
+        assert!(selection.select_only(c));
+        assert_eq!(items(&selection), [SelItem::element(c)]);
+    }
+
+    /// SEL-007, SEL-008: retain_elements drops every item of a rejected
+    /// element, parts included, and keeps the order and edit mode.
+    #[test]
+    fn retain_elements_drops_rejected_elements_with_their_parts() {
+        let (a, b, c) = (ElementId::new(), ElementId::new(), ElementId::new());
+        let mut selection = Selection::new();
+        selection.insert(SelItem::element(a));
+        selection.insert(SelItem::part(b, node(0, 1)));
+        selection.insert(SelItem::element(b));
+        selection.insert(SelItem::element(c));
+        selection.retain_elements(|id| id != b);
+        assert_eq!(items(&selection), [SelItem::element(a), SelItem::element(c)]);
+
+        selection.enter_edit(a);
+        selection.insert(SelItem::part(a, edge(0, 0)));
+        selection.retain_elements(|_| false);
+        assert!(selection.is_empty());
+        assert_eq!(selection.edit_mode(), Some(EditMode { element: a }));
     }
 }

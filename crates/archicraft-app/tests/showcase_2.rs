@@ -333,7 +333,7 @@ fn step_3_text(harness: &mut App) -> ElementId {
     assert_eq!(tool(harness), ToolKind::Select);
     let [a, _, c, _] = drawn.quad;
     click(harness, a + (c - a) / 2.0);
-    let selection: Vec<ElementId> = harness.state_mut().workspace().selection.iter().copied().collect();
+    let selection: Vec<ElementId> = harness.state_mut().workspace().selection.elements();
     assert_eq!(selection, [note], "a click on the note selects it");
 
     let steps = undo_len(harness);

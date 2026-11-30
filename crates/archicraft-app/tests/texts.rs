@@ -154,7 +154,7 @@ fn a_text_is_drawn_at_paper_size_picked_resized_and_deleted() {
     click_at(&mut harness, centre(&drawn));
     {
         let ws = harness.state_mut().workspace();
-        assert_eq!(ws.selection.iter().copied().collect::<Vec<_>>(), [text]);
+        assert_eq!(ws.selection.elements(), [text]);
         let state = &ws.plan_views[&ws.active_storey];
         assert_eq!(
             state.selected_texts,
@@ -250,7 +250,7 @@ fn an_area_selection_catches_a_text_by_its_quad() {
             modifiers: Modifiers::NONE,
         });
         harness.run_steps(2);
-        harness.state_mut().workspace().selection.contains(&text)
+        harness.state_mut().workspace().selection.contains_element(text)
     };
     let pad = egui::vec2(20.0, 20.0);
     let half_x = |[top_left, top_right, ..]: [Pos2; 4]| (top_left.x + top_right.x) / 2.0;
@@ -313,7 +313,7 @@ fn an_area_selection_catches_a_text_by_its_quad() {
     });
     harness.run_steps(2);
     assert!(
-        harness.state_mut().workspace().selection.contains(&text),
+        harness.state_mut().workspace().selection.contains_element(text),
         "caught by its anchor"
     );
 }
@@ -789,7 +789,7 @@ fn a_double_click_on_another_text_commits_the_editor_and_edits_that_text() {
     assert_eq!(content(note), "Notes", "the edit of Note is committed");
     assert_eq!(content(other), "Other");
     assert_eq!(ws.doc.history.undo_len(), steps + 1, "one undo step");
-    assert_eq!(ws.selection.iter().copied().collect::<Vec<_>>(), [other]);
+    assert_eq!(ws.selection.elements(), [other]);
     assert!(harness.ctx.text_edit_focused(), "the editor has the keyboard");
 }
 
@@ -867,7 +867,7 @@ fn with_the_selection_tool_the_editor_shows_its_keys_and_a_committing_drag_selec
     assert_eq!(ws.doc.history.undo_len(), steps + 1, "one undo step");
     assert_eq!(ws.doc.project.elements[&note].as_text().unwrap().content, "Notes");
     assert!(
-        !ws.selection.contains(&other),
+        !ws.selection.contains_element(other),
         "the committing drag starts no area selection"
     );
     assert!(harness.query_all_by_label(EDITOR_STATUS).next().is_none());
