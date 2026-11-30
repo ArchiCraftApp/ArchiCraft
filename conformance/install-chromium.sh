@@ -19,7 +19,7 @@ INSTALL_SECONDS="${INSTALL_SECONDS:-90}"
 npx playwright install chromium
 
 # At most 30 s, so two launches, two install attempts of at most INSTALL_SECONDS + 10 and the
-# download fit in the CI step's 5 minutes.
+# download fit in the CI step's 5 minutes with the default INSTALL_SECONDS (100 s per attempt).
 launches() {
     timeout 30 node --input-type=module -e '
 import { chromium } from "@playwright/test";
@@ -34,8 +34,8 @@ if launches; then
 fi
 
 echo "::warning::Chromium does not start on this runner image; installing its system libraries."
-# Read by apt-get under Playwright's install-deps before /etc/apt/apt.conf.d, so a file there that
-# sets one of these keys overrides it (ubuntu-24.04 sets none of them today: its 80-retries sets
+# Read by apt-get under Playwright's install-deps before /etc/apt/apt.conf.d and /etc/apt/apt.conf,
+# so a key set in either overrides it (ubuntu-24.04 sets none of these today: its 80-retries sets
 # APT::Acquire::Retries). Retry a failed download, give up on a stalled one after 20 s instead of
 # 120, wait for a held dpkg lock.
 apt_config="$(mktemp)"
