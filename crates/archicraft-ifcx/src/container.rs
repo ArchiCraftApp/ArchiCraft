@@ -34,9 +34,13 @@ pub struct IfcxFile<A = Value> {
     pub data: Vec<Node<A>>,
 }
 
-impl<A: AttributeValue> IfcxFile<A> {
-    /// The file with every attribute value as a [`Value`] tree.
-    pub fn to_values(&self) -> Result<IfcxFile, serde_json::Error> {
+impl<A> IfcxFile<A> {
+    /// The file with every attribute value mapped by `map`, in file order;
+    /// the first error is returned instead.
+    pub(crate) fn try_map_values<'a, B, E>(
+        &'a self,
+        mut map: impl FnMut(&'a A) -> Result<B, E>,
+    ) -> Result<IfcxFile<B>, E> {
         let data = self
             .data
             .iter()
@@ -44,8 +48,8 @@ impl<A: AttributeValue> IfcxFile<A> {
                 let attributes = node
                     .attributes
                     .iter()
-                    .map(|(id, value)| Ok((id.clone(), value.value()?.into_owned())))
-                    .collect::<Result<_, serde_json::Error>>()?;
+                    .map(|(id, value)| Ok((id.clone(), map(value)?)))
+                    .collect::<Result<_, E>>()?;
                 Ok(Node {
                     path: node.path.clone(),
                     children: node.children.clone(),
@@ -53,13 +57,20 @@ impl<A: AttributeValue> IfcxFile<A> {
                     attributes,
                 })
             })
-            .collect::<Result<_, serde_json::Error>>()?;
+            .collect::<Result<_, E>>()?;
         Ok(IfcxFile {
             header: self.header.clone(),
             imports: self.imports.clone(),
             schemas: self.schemas.clone(),
             data,
         })
+    }
+}
+
+impl<A: AttributeValue> IfcxFile<A> {
+    /// The file with every attribute value as a [`Value`] tree.
+    pub fn to_values(&self) -> Result<IfcxFile, serde_json::Error> {
+        self.try_map_values(|value| value.value().map(Cow::into_owned))
     }
 }
 

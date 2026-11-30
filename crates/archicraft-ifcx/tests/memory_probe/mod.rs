@@ -86,10 +86,14 @@ pub fn peak() -> usize {
 /// The golden file the input is built from.
 const WALLS_AND_SLAB: &[u8] = include_bytes!("../golden/walls-and-slab.ifcx");
 
-/// The golden file `walls-and-slab.ifcx` with the attribute `id` of the
-/// first node that has one changed by `edit`, written compact.
-fn with_attribute(id: &str, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
-    let mut file: Value = serde_json::from_slice(WALLS_AND_SLAB).expect("the golden file is JSON");
+/// The frozen file of format 1 (tests/formats/), which opening migrates with
+/// every step of the chain (IFX-062).
+const FORMAT_1: &[u8] = include_bytes!("../formats/format-1.ifcx");
+
+/// `file` with the attribute `id` of the first node that has one changed by
+/// `edit`, written compact.
+fn with_attribute(file: &[u8], id: &str, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut file: Value = serde_json::from_slice(file).expect("the file is JSON");
     let node = file["data"]
         .as_array_mut()
         .expect("a data list")
@@ -114,17 +118,30 @@ fn helix(count: usize) -> impl Iterator<Item = [f64; 3]> {
     })
 }
 
-/// The golden file with its first body mesh (`usd::usdgeom::mesh`) replaced
-/// by one of `points` points and as many triangles, valid against its
-/// schema: an attribute of about 50 bytes of text per point, whose JSON tree
-/// takes about 18 times its text.
-pub fn large_mesh(points: usize) -> Vec<u8> {
+/// `file` with its first body mesh (`usd::usdgeom::mesh`) replaced by one of
+/// `points` points and as many triangles, valid against its schema: an
+/// attribute of about 50 bytes of text per point, whose JSON tree takes about
+/// 18 times its text.
+fn with_large_mesh(file: &[u8], points: usize) -> Vec<u8> {
     let indices: Vec<usize> = (0..points)
         .flat_map(|i| [i, (i + 1) % points, (i + 2) % points])
         .collect();
-    with_attribute("usd::usdgeom::mesh", |mesh| {
+    with_attribute(file, "usd::usdgeom::mesh", |mesh| {
         *mesh = json!({ "points": helix(points).collect::<Vec<_>>(), "faceVertexIndices": indices });
     })
+}
+
+/// The golden file `walls-and-slab.ifcx` with its first body mesh replaced
+/// by one of `points` points ([`with_large_mesh`]).
+pub fn large_mesh(points: usize) -> Vec<u8> {
+    with_large_mesh(WALLS_AND_SLAB, points)
+}
+
+/// The frozen file of format 1 with its first body mesh replaced by one of
+/// `points` points ([`with_large_mesh`]): opening it runs every migration
+/// step, and none of them changes a mesh (archicraft-uvi9j).
+pub fn large_mesh_of_format_1(points: usize) -> Vec<u8> {
+    with_large_mesh(FORMAT_1, points)
 }
 
 /// The input of archicraft-4rrc: the golden file `walls-and-slab.ifcx` with

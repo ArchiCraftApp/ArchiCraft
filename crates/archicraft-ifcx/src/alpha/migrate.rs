@@ -22,15 +22,24 @@
 //! flags the new files as newer (IFX-062) instead of skipping what it cannot
 //! read.
 //!
-//! A step works on [`Value`] trees, so a file opened with raw attribute
-//! values ([`crate::validate::parse_raw`]) is converted to trees before its
-//! first step: a migrated file is held as a tree of the whole file, with the
-//! memory that takes (NFR-SEC-003), until it has been read.
+//! A step works on the attribute values as the file holds them
+//! ([`MigratedValue`]) and parses only those it changes into trees
+//! ([`MigratedValue::tree_mut`]): of a file opened with raw attribute values
+//! ([`crate::validate::parse_raw`]), every attribute that no step changes,
+//! such as a body mesh, stays the raw text of the file, which validation
+//! checks without a tree and the reader parses only if it reads it. So a
+//! migrated file needs no more memory than a file of the current format
+//! (NFR-SEC-003, archicraft-uvi9j): the migration parses the project, whose
+//! format version it sets and which the reader parses anyway, and what its
+//! steps change.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use archicraft_model::KindTag;
 use archicraft_model::template::template_text_styles;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::kinds::annotations;
@@ -40,6 +49,76 @@ use crate::container::{AttributeValue, IfcxFile};
 use crate::message::Message;
 use crate::validate::Problem;
 
+/// An attribute value of a file being migrated (NFR-SEC-003): the value as
+/// the file holds it, raw text or a tree, borrowed, until a step changes it,
+/// and from then on a tree of its own ([`MigratedValue::tree_mut`]).
+#[derive(Clone, Debug)]
+pub(crate) enum MigratedValue<'a> {
+    /// The raw JSON text of the file.
+    Raw(&'a RawValue),
+    /// A tree of the file.
+    Tree(&'a Value),
+    /// A tree of its own, which a step changed. Flattening the file for the
+    /// reader ([`crate::validate::flatten`]) shares it instead of copying it.
+    Owned(Rc<Value>),
+}
+
+/// A file being migrated, with the attribute values of [`MigratedValue`].
+pub(crate) type MigratingFile<'a> = IfcxFile<MigratedValue<'a>>;
+
+impl<'a> MigratedValue<'a> {
+    /// `value` as the file holds it, borrowed: raw text stays raw text.
+    fn of<A: AttributeValue>(value: &'a A) -> Result<Self, serde_json::Error> {
+        Ok(match value.raw() {
+            Some(raw) => Self::Raw(raw),
+            None => match value.value()? {
+                Cow::Borrowed(tree) => Self::Tree(tree),
+                Cow::Owned(tree) => Self::Owned(Rc::new(tree)),
+            },
+        })
+    }
+
+    /// The value as a tree that a step may change: parsed from raw text, or
+    /// copied from the file's tree, on the first call, so that only the
+    /// values a step changes become trees. Fails when raw text does not
+    /// parse, which [`crate::validate::parse_raw`] has ruled out.
+    pub(crate) fn tree_mut(&mut self) -> Result<&mut Value, serde_json::Error> {
+        if !matches!(self, Self::Owned(_)) {
+            let tree = self.value()?.into_owned();
+            *self = Self::Owned(Rc::new(tree));
+        }
+        match self {
+            Self::Owned(tree) => Ok(Rc::make_mut(tree)),
+            Self::Raw(_) | Self::Tree(_) => unreachable!("the value became a tree of its own above"),
+        }
+    }
+}
+
+impl AttributeValue for MigratedValue<'_> {
+    fn value(&self) -> Result<Cow<'_, Value>, serde_json::Error> {
+        match self {
+            Self::Raw(raw) => raw.value(),
+            Self::Tree(tree) => Ok(Cow::Borrowed(tree)),
+            Self::Owned(tree) => Ok(Cow::Borrowed(tree)),
+        }
+    }
+
+    fn field(&self, key: &str) -> Result<Option<Option<Cow<'_, Value>>>, serde_json::Error> {
+        match self {
+            Self::Raw(raw) => raw.field(key),
+            Self::Tree(tree) => Value::field(tree, key),
+            Self::Owned(tree) => Value::field(tree, key),
+        }
+    }
+
+    fn raw(&self) -> Option<&RawValue> {
+        match self {
+            Self::Raw(raw) => Some(raw),
+            Self::Tree(_) | Self::Owned(_) => None,
+        }
+    }
+}
+
 /// One step of the migration chain: upgrades a file from format `from` to
 /// format `from + 1`.
 #[derive(Debug)]
@@ -48,8 +127,10 @@ pub(crate) struct Migration {
     /// The message key of what the step changes, for the load report; it
     /// belongs in [`crate::message::ALL_KEYS`] (NFR-L10N-001).
     pub description: &'static str,
-    /// Rewrites the file in place; reports what it could not convert.
-    pub apply: fn(&mut IfcxFile, &mut Vec<Problem>),
+    /// Rewrites the file in place, taking a tree only of each attribute
+    /// value it changes ([`MigratedValue::tree_mut`]); reports what it could
+    /// not convert. Fails only when such a value does not parse.
+    pub apply: fn(&mut MigratingFile<'_>, &mut Vec<Problem>) -> Result<(), serde_json::Error>,
 }
 
 /// The migration chain up to [`FORMAT_VERSION`](schema::FORMAT_VERSION), one
@@ -96,22 +177,27 @@ pub struct MigrationReport {
 /// Format 2 stores spaces (SPC-001) and, for a node that shows another name
 /// than its element's, the element's own `name` in `archicraft::element`.
 /// A format 1 file has neither, so nothing changes.
-fn adds_spaces(_: &mut IfcxFile, _: &mut Vec<Problem>) {}
+fn adds_spaces(_: &mut MigratingFile<'_>, _: &mut Vec<Problem>) -> Result<(), serde_json::Error> {
+    Ok(())
+}
 
 /// Format 3 stores texts as annotation entries and the project's text
 /// styles as `textStyles` of `archicraft::project` (ANN-007). A format 2
 /// file has no texts, and its project gets the template's text styles, as
 /// every project from the template has them; a project that has a
 /// `textStyles` member keeps it.
-fn adds_texts(file: &mut IfcxFile, _: &mut Vec<Problem>) {
+fn adds_texts(file: &mut MigratingFile<'_>, _: &mut Vec<Problem>) -> Result<(), serde_json::Error> {
     let styles: Vec<Value> = template_text_styles().iter().map(writer::text_style_record).collect();
     for node in &mut file.data {
-        if let Some(project) = node.attributes.get_mut(schema::PROJECT).and_then(Value::as_object_mut) {
+        if let Some(project) = node.attributes.get_mut(schema::PROJECT)
+            && let Some(project) = project.tree_mut()?.as_object_mut()
+        {
             project
                 .entry("textStyles")
                 .or_insert_with(|| Value::Array(styles.clone()));
         }
     }
+    Ok(())
 }
 
 /// The members every tool-defaults slot of format 3 shares, in the order
@@ -126,12 +212,14 @@ const FORMAT_3_SLOT_COMMON: [&str; 5] = ["layer", "position", "structuralFunctio
 /// side by side: each slot's members other than the common ones move into
 /// its `parameters`, in their order. A slot that is not an object is left
 /// as it is, for the reader to report.
-fn nests_tool_parameters(file: &mut IfcxFile, _: &mut Vec<Problem>) {
+fn nests_tool_parameters(file: &mut MigratingFile<'_>, _: &mut Vec<Problem>) -> Result<(), serde_json::Error> {
     for node in &mut file.data {
-        let slots = node
-            .attributes
-            .get_mut(schema::PROJECT)
-            .and_then(|project| project.get_mut("toolDefaults"))
+        let Some(project) = node.attributes.get_mut(schema::PROJECT) else {
+            continue;
+        };
+        let slots = project
+            .tree_mut()?
+            .get_mut("toolDefaults")
             .and_then(Value::as_object_mut);
         for slot in slots.into_iter().flat_map(|slots| slots.values_mut()) {
             let Some(members) = slot.as_object_mut() else {
@@ -148,6 +236,7 @@ fn nests_tool_parameters(file: &mut IfcxFile, _: &mut Vec<Problem>) {
             members.insert("parameters".into(), Value::Object(parameters));
         }
     }
+    Ok(())
 }
 
 /// Format 5 stores the project's profiles as `profiles` of
@@ -155,7 +244,9 @@ fn nests_tool_parameters(file: &mut IfcxFile, _: &mut Vec<Problem>) {
 /// reads a project without a `profiles` member as one without profiles, so
 /// nothing changes: the step exists so that a reader of format 4 flags the
 /// files of format 5 as newer (IFX-062) instead of dropping their profiles.
-fn adds_profiles(_: &mut IfcxFile, _: &mut Vec<Problem>) {}
+fn adds_profiles(_: &mut MigratingFile<'_>, _: &mut Vec<Problem>) -> Result<(), serde_json::Error> {
+    Ok(())
+}
 
 /// Format 6 stores columns (COL-001): `archicraft::column` nodes, the column
 /// tool's defaults slot and the column counter. A format 5 file has none of
@@ -164,7 +255,9 @@ fn adds_profiles(_: &mut IfcxFile, _: &mut Vec<Problem>) {}
 /// ([`super::kinds::unstored`]), so nothing changes: the step exists so that
 /// a reader of format 5 flags the files of format 6 as newer (IFX-062)
 /// instead of dropping their columns.
-fn adds_columns(_: &mut IfcxFile, _: &mut Vec<Problem>) {}
+fn adds_columns(_: &mut MigratingFile<'_>, _: &mut Vec<Problem>) -> Result<(), serde_json::Error> {
+    Ok(())
+}
 
 /// The format version of the file and the path of its project node: the last
 /// entry with `archicraft::project` wins, as when the file is composed. Of
@@ -186,106 +279,139 @@ fn count(version: u32) -> usize {
 
 /// Upgrades `file` from its format version to `target` with `migrations`,
 /// reporting each step as an info problem “migrated from format n to format
-/// n+1: …”. Returns the migrated file, held as [`Value`] trees, and what the
-/// migration did ([`ReadOutcome::migrated`](super::reader::ReadOutcome::migrated)),
-/// or `None` when no step ran: a file without a readable format version, or
-/// at `target` or newer, is read as it is, without a copy; the reader reports
+/// n+1: …”. Returns the migrated file, whose attribute values are those of
+/// `file`, borrowed, except the trees of those the migration changed, and
+/// what the migration did
+/// ([`ReadOutcome::migrated`](super::reader::ReadOutcome::migrated)), or
+/// `None` when no step ran: a file without a readable format version, or at
+/// `target` or newer, is read as it is, without a copy; the reader reports
 /// those.
-pub(crate) fn upgrade<A: AttributeValue>(
-    file: &IfcxFile<A>,
+pub(crate) fn upgrade<'a, A: AttributeValue>(
+    file: &'a IfcxFile<A>,
     migrations: &[Migration],
     target: u32,
     problems: &mut Vec<Problem>,
-) -> Option<(IfcxFile, MigrationReport)> {
+) -> Option<(MigratingFile<'a>, MigrationReport)> {
     let (path, from) = format_version(file)?;
-    let mut version = from;
-    let mut steps = Vec::new();
-    let mut migrated: Option<IfcxFile> = None;
-    while version < target {
+    let mut report = MigrationReport {
+        from,
+        to: from,
+        steps: Vec::new(),
+    };
+    let mut reports = Vec::new();
+    match run(file, migrations, target, &path, &mut report, &mut reports) {
+        Ok(migrated) => {
+            problems.append(&mut reports);
+            Some((migrated?, report))
+        }
+        // Unreachable for a file from `parse_raw`, which has checked that
+        // every attribute value parses. The file is read as it is, so the
+        // reports of the steps that ran are dropped.
+        Err(e) => {
+            problems.push(Problem::error(
+                Some(&path),
+                Message::new("ifcx-migration-failed")
+                    .count("version", count(report.to))
+                    .text("detail", e.to_string()),
+            ));
+            None
+        }
+    }
+}
+
+/// The steps of [`upgrade`] from format `report.to` towards `target`, each
+/// recorded in `report` and `problems`; afterwards the migrated file states
+/// the format it reached and declares the current schemas. `None` when no
+/// step ran. Fails when a value that the migration changes does not parse,
+/// with `report.to` the format of the step that failed.
+fn run<'a, A: AttributeValue>(
+    file: &'a IfcxFile<A>,
+    migrations: &[Migration],
+    target: u32,
+    path: &str,
+    report: &mut MigrationReport,
+    problems: &mut Vec<Problem>,
+) -> Result<Option<MigratingFile<'a>>, serde_json::Error> {
+    let mut migrated: Option<MigratingFile<'a>> = None;
+    while report.to < target {
+        let version = report.to;
         let Some(step) = migrations.iter().find(|m| m.from == version) else {
             problems.push(Problem::warning(
-                Some(&path),
+                Some(path),
                 Message::new("ifcx-migration-unknown").count("version", count(version)),
             ));
             break;
         };
-        let tree = match &mut migrated {
-            Some(tree) => tree,
-            None => match file.to_values() {
-                Ok(tree) => migrated.insert(tree),
-                // Unreachable for a file from `parse_raw`, which has
-                // checked that every attribute value parses.
-                Err(e) => {
-                    problems.push(Problem::error(
-                        Some(&path),
-                        Message::new("ifcx-migration-failed")
-                            .count("version", count(version))
-                            .text("detail", e.to_string()),
-                    ));
-                    return None;
-                }
-            },
+        let migrating = match &mut migrated {
+            Some(migrating) => migrating,
+            None => migrated.insert(file.try_map_values(MigratedValue::of)?),
         };
-        (step.apply)(tree, problems);
-        steps.push(step.description);
+        (step.apply)(migrating, problems)?;
+        report.steps.push(step.description);
         problems.push(Problem::info(
-            Some(&path),
+            Some(path),
             Message::new("ifcx-migrated")
                 .count("from", count(version))
                 .count("to", count(version + 1))
                 .nested("change", Message::new(step.description)),
         ));
-        version += 1;
+        report.to += 1;
     }
-    let mut file = migrated?;
+    let Some(mut file) = migrated else {
+        return Ok(None);
+    };
     for node in &mut file.data {
-        if let Some(project) = node.attributes.get_mut(schema::PROJECT).and_then(Value::as_object_mut) {
-            project.insert("formatVersion".into(), version.to_string().into());
+        if let Some(project) = node.attributes.get_mut(schema::PROJECT)
+            && let Some(project) = project.tree_mut()?.as_object_mut()
+        {
+            project.insert("formatVersion".into(), report.to.to_string().into());
         }
     }
     file.schemas.retain(|id, _| !id.starts_with("archicraft::"));
     // The declarations follow from the content (IFX-061): the kinds the
     // file stores and, when a node carries relations, `archicraft::relations`.
+    let kinds = present(&file)?;
     file.schemas
-        .extend(schema::declarations(&present(&file), relations::present_in(&file)));
-    Some((
-        file,
-        MigrationReport {
-            from,
-            to: version,
-            steps,
-        },
-    ))
+        .extend(schema::declarations(&kinds, relations::present_in(&file)));
+    Ok(Some(file))
 }
 
 /// The kinds the migrated file stores, as [`super::kinds::present`] finds
 /// them in a project: a defaults slot, a non-zero counter or an element of
 /// the kind, a node or an annotation entry, in registry order. The migrated
-/// file declares these, like a file the writer writes (IFX-061).
-fn present(file: &IfcxFile) -> Vec<KindTag> {
-    let mut codes: HashSet<&str> = HashSet::new();
+/// file declares these, like a file the writer writes (IFX-061). Of an
+/// element's raw text only its `kind` is parsed.
+fn present(file: &MigratingFile<'_>) -> Result<Vec<KindTag>, serde_json::Error> {
+    let mut codes: HashSet<String> = HashSet::new();
     for node in &file.data {
         if let Some(project) = node.attributes.get(schema::PROJECT) {
+            let project = project.value()?;
             let slots = project["toolDefaults"].as_object().into_iter().flatten();
-            codes.extend(slots.map(|(code, _)| code.as_str()));
+            codes.extend(slots.map(|(code, _)| code.clone()));
             let counters = project["counters"].as_object().into_iter().flatten();
             codes.extend(
                 counters
                     .filter(|(_, n)| n.as_i64().is_some_and(|n| n != 0))
-                    .map(|(code, _)| code.as_str()),
+                    .map(|(code, _)| code.clone()),
             );
         }
-        if let Some(kind) = node.attributes.get(schema::ELEMENT).and_then(|e| e["kind"].as_str()) {
-            codes.insert(kind);
+        if let Some(element) = node.attributes.get(schema::ELEMENT)
+            && let Some(Some(kind)) = element.field("kind")?
+            && let Some(kind) = kind.as_str()
+        {
+            codes.insert(kind.to_owned());
         }
-        let entries = node.attributes.get(annotations::ATTRIBUTE).and_then(Value::as_array);
-        codes.extend(entries.into_iter().flatten().filter_map(|entry| entry["kind"].as_str()));
+        if let Some(entries) = node.attributes.get(annotations::ATTRIBUTE) {
+            let entries = entries.value()?;
+            let kinds = entries.as_array().into_iter().flatten();
+            codes.extend(kinds.filter_map(|entry| entry["kind"].as_str()).map(str::to_owned));
+        }
     }
-    KindTag::ALL
+    Ok(KindTag::ALL
         .iter()
         .copied()
         .filter(|kind| codes.contains(kind.code()))
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -308,6 +434,13 @@ mod tests {
 
     /// A file written at format 3, the format that added texts.
     const FORMAT_3: &[u8] = include_bytes!("../../tests/formats/format-3.ifcx");
+
+    /// A file written at format 4, the format that nested the tools'
+    /// parameters.
+    const FORMAT_4: &[u8] = include_bytes!("../../tests/formats/format-4.ifcx");
+
+    /// A file written at format 5, the format that added profiles.
+    const FORMAT_5: &[u8] = include_bytes!("../../tests/formats/format-5.ifcx");
 
     const DESCRIPTION: &str = "bsi::ifc::prop::Description";
 
@@ -342,33 +475,43 @@ mod tests {
         validate::parse_raw(bytes).unwrap()
     }
 
-    fn describe(file: &mut IfcxFile, text: &str) {
+    fn describe(file: &mut MigratingFile<'_>, text: &str) -> Result<(), serde_json::Error> {
         for node in &mut file.data {
             if node.attributes.contains_key(schema::PROJECT) {
-                let old = node
-                    .attributes
-                    .get(DESCRIPTION)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let old = match node.attributes.get(DESCRIPTION) {
+                    Some(old) => old.value()?.as_str().unwrap_or_default().to_owned(),
+                    None => String::new(),
+                };
                 let new = if old.is_empty() {
                     text.to_owned()
                 } else {
                     format!("{old}; {text}")
                 };
-                node.attributes.insert(DESCRIPTION.into(), new.into());
+                node.attributes
+                    .insert(DESCRIPTION.into(), MigratedValue::Owned(Rc::new(new.into())));
             }
         }
+        Ok(())
     }
 
     /// The synthetic steps of the test registry, after the registered
     /// chain: the next format describes the project, the one after it
     /// extends the description.
-    fn first(file: &mut IfcxFile, _: &mut Vec<Problem>) {
-        describe(file, "described by the first step");
+    fn first(file: &mut MigratingFile<'_>, _: &mut Vec<Problem>) -> Result<(), serde_json::Error> {
+        describe(file, "described by the first step")
     }
 
-    fn second(file: &mut IfcxFile, _: &mut Vec<Problem>) {
-        describe(file, "then by the second step");
+    fn second(file: &mut MigratingFile<'_>, _: &mut Vec<Problem>) -> Result<(), serde_json::Error> {
+        describe(file, "then by the second step")
+    }
+
+    /// Runs `step` on `file` as [`upgrade`] runs it, on the file's values
+    /// until the step changes them, and puts the result back as trees.
+    fn apply(step: &Migration, file: &mut IfcxFile, problems: &mut Vec<Problem>) {
+        let mut migrating = file.try_map_values(MigratedValue::of).unwrap();
+        (step.apply)(&mut migrating, problems).unwrap();
+        let migrated = migrating.to_values().unwrap();
+        *file = migrated;
     }
 
     const TEST_MIGRATIONS: &[Migration] = &[
@@ -425,15 +568,16 @@ mod tests {
         assert_eq!(outcome.project.elements.len(), 12);
 
         let mut problems = Vec::new();
-        let (file, report) = upgrade(&current(), TEST_MIGRATIONS, NEXT, &mut problems).unwrap();
+        let current = current();
+        let (file, report) = upgrade(&current, TEST_MIGRATIONS, NEXT, &mut problems).unwrap();
         assert_eq!(Some(report), outcome.migrated);
         assert_eq!(format_version(&file).unwrap().1, NEXT);
         assert!(validate::validate(&file).is_empty(), "{:#?}", validate::validate(&file));
     }
 
-    /// NFR-SEC-003, IFX-091: a file opened with raw attribute values is
-    /// converted to trees for its steps and read as the same file parsed
-    /// into trees is.
+    /// NFR-SEC-003, IFX-091: a file opened with raw attribute values, whose
+    /// steps parse only the values they change, is migrated and read as the
+    /// same file parsed into trees is.
     #[test]
     fn a_raw_file_is_migrated_like_a_tree() {
         let bytes = saved(&samples::two_storey_shell());
@@ -451,6 +595,75 @@ mod tests {
         let (file, report) = upgrade(&raw, TEST_MIGRATIONS, NEXT, &mut problems).unwrap();
         assert_eq!(report.from, FORMAT_VERSION);
         assert!(validate::validate(&file).is_empty(), "{:#?}", validate::validate(&file));
+    }
+
+    /// The IDs of the attributes of `migrated` that are not the raw text of
+    /// the same attribute of `original` any more, sorted: those the migration
+    /// parsed into trees. A kept attribute is the very text of the file, not
+    /// a copy.
+    fn parsed<A: AttributeValue>(migrated: &IfcxFile<A>, original: &IfcxFile<&RawValue>) -> Vec<String> {
+        assert_eq!(migrated.data.len(), original.data.len());
+        let mut ids: Vec<String> = Vec::new();
+        for (node, before) in migrated.data.iter().zip(&original.data) {
+            assert_eq!(node.path, before.path);
+            for (id, value) in &node.attributes {
+                let kept = value
+                    .raw()
+                    .zip(before.attributes.get(id))
+                    .is_some_and(|(now, then)| std::ptr::eq(now, *then));
+                if !kept && !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+        ids.sort();
+        ids
+    }
+
+    /// NFR-SEC-003: a migration parses only the attributes its steps change
+    /// into trees, here the project, whose format version it sets, and the
+    /// description the test steps write; every other attribute stays the raw
+    /// text of the file (archicraft-uvi9j). Of a file of format 1 the
+    /// registered chain changes only the project: its steps add the text
+    /// styles and nest the tools' parameters.
+    #[test]
+    fn a_migration_parses_only_the_attributes_its_steps_change() {
+        let bytes = saved(&samples::two_storey_shell());
+        let raw = current_raw(&bytes);
+        let (file, _) = upgrade(&raw, TEST_MIGRATIONS, NEXT + 1, &mut Vec::new()).unwrap();
+        assert_eq!(parsed(&file, &raw), [schema::PROJECT, DESCRIPTION]);
+
+        let format_1 = validate::parse_raw(FORMAT_1).unwrap();
+        let (file, report) = upgrade(&format_1, MIGRATIONS, FORMAT_VERSION, &mut Vec::new()).unwrap();
+        assert_eq!((report.from, report.to), (1, FORMAT_VERSION));
+        assert_eq!(parsed(&file, &format_1), [schema::PROJECT]);
+    }
+
+    /// IFX-062, NFR-SEC-003: every frozen file of an earlier format migrates
+    /// with the registered chain into the same file, project, problems and
+    /// report whether its attribute values are raw text, as opening holds
+    /// them, or trees.
+    #[test]
+    fn the_frozen_files_migrate_alike_raw_and_as_trees() {
+        for (bytes, format) in [FORMAT_1, FORMAT_2, FORMAT_3, FORMAT_4, FORMAT_5].into_iter().zip(1..) {
+            let raw = validate::parse_raw(bytes).unwrap();
+            let tree = validate::parse(bytes).unwrap();
+            let (from_raw, raw_report) = upgrade(&raw, MIGRATIONS, FORMAT_VERSION, &mut Vec::new()).unwrap();
+            let (from_tree, tree_report) = upgrade(&tree, MIGRATIONS, FORMAT_VERSION, &mut Vec::new()).unwrap();
+            assert_eq!(raw_report.from, format);
+            assert_eq!(raw_report, tree_report);
+            assert_eq!(
+                from_raw.to_values().unwrap(),
+                from_tree.to_values().unwrap(),
+                "format {format}"
+            );
+
+            let from_raw = reader::read_with(&raw, MIGRATIONS, FORMAT_VERSION).unwrap();
+            let from_tree = reader::read_with(&tree, MIGRATIONS, FORMAT_VERSION).unwrap();
+            assert_eq!(from_raw.project, from_tree.project, "format {format}");
+            assert_eq!(from_raw.problems, from_tree.problems, "format {format}");
+            assert_eq!(from_raw.migrated, from_tree.migrated, "format {format}");
+        }
     }
 
     /// The steps of a chain run in format order, each reported.
@@ -643,14 +856,11 @@ mod tests {
     #[test]
     fn a_file_at_the_target_format_is_left_as_it_is() {
         let mut problems = Vec::new();
-        assert_eq!(
-            upgrade(&current(), TEST_MIGRATIONS, FORMAT_VERSION, &mut problems),
-            None
-        );
+        assert!(upgrade(&current(), TEST_MIGRATIONS, FORMAT_VERSION, &mut problems).is_none());
         assert!(problems.is_empty());
         let bytes = saved(&samples::two_storey_shell());
         let file = validate::parse(&bytes).unwrap();
-        assert_eq!(upgrade(&file, MIGRATIONS, FORMAT_VERSION, &mut problems), None);
+        assert!(upgrade(&file, MIGRATIONS, FORMAT_VERSION, &mut problems).is_none());
         assert!(problems.is_empty());
         let raw = current_raw(&bytes);
         assert!(upgrade(&raw, MIGRATIONS, FORMAT_VERSION, &mut problems).is_none());
@@ -670,7 +880,7 @@ mod tests {
         assert_eq!(steps.len(), 1, "{MIGRATIONS:?}");
         let mut file = format_1();
         let mut problems = Vec::new();
-        (steps[0].apply)(&mut file, &mut problems);
+        apply(steps[0], &mut file, &mut problems);
         assert_eq!(file, format_1());
         assert!(problems.is_empty(), "{problems:#?}");
     }
@@ -686,7 +896,7 @@ mod tests {
         let original = validate::parse(FORMAT_2).unwrap();
         let mut file = original.clone();
         let mut problems = Vec::new();
-        (step.apply)(&mut file, &mut problems);
+        apply(step, &mut file, &mut problems);
         assert!(problems.is_empty(), "{problems:#?}");
         let project = file
             .data
@@ -706,7 +916,7 @@ mod tests {
             .unwrap();
         project["textStyles"] = serde_json::json!([]);
         let before = kept.clone();
-        (step.apply)(&mut kept, &mut problems);
+        apply(step, &mut kept, &mut problems);
         assert_eq!(kept, before);
     }
 
@@ -751,7 +961,8 @@ mod tests {
         assert_eq!(outcome.migrated, None);
 
         let mut problems = Vec::new();
-        let (file, report) = upgrade(&current(), &TEST_MIGRATIONS[1..], NEXT + 1, &mut problems).unwrap();
+        let current = current();
+        let (file, report) = upgrade(&current, &TEST_MIGRATIONS[1..], NEXT + 1, &mut problems).unwrap();
         assert_eq!(
             report,
             MigrationReport {
@@ -815,7 +1026,7 @@ mod tests {
         let original = minimal(1, serde_json::json!({"toolDefaults": {}, "counters": {"wall": 0}}));
         let mut file = original.clone();
         let mut problems = Vec::new();
-        (step(1).apply)(&mut file, &mut problems);
+        apply(step(1), &mut file, &mut problems);
         assert_eq!(file, original);
         assert!(problems.is_empty(), "{problems:#?}");
     }
@@ -826,7 +1037,7 @@ mod tests {
     fn the_texts_step_gives_a_minimal_file_the_template_text_styles() {
         let mut file = minimal(2, serde_json::json!({}));
         let mut problems = Vec::new();
-        (step(2).apply)(&mut file, &mut problems);
+        apply(step(2), &mut file, &mut problems);
         let expected: Vec<Value> = template_text_styles().iter().map(writer::text_style_record).collect();
         assert_eq!(project_of(&file)["textStyles"], Value::Array(expected));
         assert!(problems.is_empty(), "{problems:#?}");
@@ -871,7 +1082,7 @@ mod tests {
             }),
         );
         let mut problems = Vec::new();
-        (step(3).apply)(&mut file, &mut problems);
+        apply(step(3), &mut file, &mut problems);
         assert!(problems.is_empty(), "{problems:#?}");
         let expected = serde_json::json!({
             "wall": {
@@ -902,7 +1113,7 @@ mod tests {
 
         let original = minimal(3, serde_json::json!({"counters": {}}));
         let mut file = original.clone();
-        (step(3).apply)(&mut file, &mut problems);
+        apply(step(3), &mut file, &mut problems);
         assert_eq!(file, original);
     }
 
@@ -914,7 +1125,7 @@ mod tests {
         let original = minimal(4, serde_json::json!({"toolDefaults": {}, "counters": {"wall": 0}}));
         let mut file = original.clone();
         let mut problems = Vec::new();
-        (step(4).apply)(&mut file, &mut problems);
+        apply(step(4), &mut file, &mut problems);
         assert_eq!(file, original);
         assert!(problems.is_empty(), "{problems:#?}");
     }
@@ -927,7 +1138,7 @@ mod tests {
         let original = minimal(5, serde_json::json!({"toolDefaults": {}, "counters": {"wall": 0}}));
         let mut file = original.clone();
         let mut problems = Vec::new();
-        (step(5).apply)(&mut file, &mut problems);
+        apply(step(5), &mut file, &mut problems);
         assert_eq!(file, original);
         assert!(problems.is_empty(), "{problems:#?}");
     }
@@ -954,6 +1165,6 @@ mod tests {
         let (migrated, report) = upgrade(&format_3, MIGRATIONS, FORMAT_VERSION, &mut Vec::new()).unwrap();
         assert_eq!(report.from, 3);
         let written = validate::parse(&saved(&samples::annotation_sample())).unwrap();
-        assert_eq!(tool_defaults(&migrated), tool_defaults(&written));
+        assert_eq!(tool_defaults(&migrated.to_values().unwrap()), tool_defaults(&written));
     }
 }
