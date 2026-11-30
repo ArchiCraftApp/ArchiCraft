@@ -22,13 +22,7 @@ impl GeometryKind for Slab {
             }],
             axis: Vec::new(),
             children: Vec::new(),
+            footprint: MultiPolygon(vec![polygon(&outer, &holes)]),
         })
-    }
-
-    /// The outline minus its holes, which the body is extruded from
-    /// (SEL-002).
-    fn plan_footprint(&self, _ctx: &EvalContext<'_>, _geometry: &ElementGeometry) -> MultiPolygon<f64> {
-        let (outer, holes) = self.outline.to_points();
-        MultiPolygon(vec![polygon(&outer, &holes)])
     }
 }

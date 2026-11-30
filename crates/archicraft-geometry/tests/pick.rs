@@ -366,9 +366,10 @@ fn hovering_a_storey_of_the_5000_stand_in_stays_within_50_ms() {
 }
 
 /// SEL-002: an element's footprint is its bodies projected to plan: a
-/// wall's is its section's outline (the default, the faces of its body that
-/// look down), a slab's its outline minus its holes, a column's the outline
-/// of its section and a compound element's the union of its parts'.
+/// wall's is its junction-resolved footprint, the same as its section, a
+/// slab's its outline minus its holes, and a column's and a compound
+/// element's (the default) the union of the faces of their bodies that look
+/// down: the column's section, the box under the compound's parts.
 #[test]
 fn footprints_are_the_bodies_projected_to_plan() {
     use archicraft_geometry::kinds::column::section_area;
@@ -415,4 +416,60 @@ fn footprints_are_the_bodies_projected_to_plan() {
     assert_eq!(plan.candidates(in_hole, TOLERANCE, PickMode::BodiesEdgesNodes), []);
     let found = plan.candidates(DVec2::new(1.0, 2.0), TOLERANCE, PickMode::BodiesEdgesNodes);
     assert_eq!(ids(&found), [slab]);
+}
+
+/// SEL-002: a hollow section's hollow is no body: a column of a
+/// rectangular hollow profile is hit inside its tube wall, not in its
+/// empty centre.
+#[test]
+fn a_hollow_columns_footprint_leaves_out_its_hollow() {
+    use archicraft_model::kinds::CrossSection;
+    use archicraft_model::{ParametricShape, Profile};
+    use geo::{Area, BoundingRect};
+
+    let mut project = default_metric_project();
+    let ground = project.storeys.ground();
+    let shape = ParametricShape::RectangularHollow {
+        width: 0.3,
+        height: 0.3,
+        thickness: 0.02,
+        outer_radius: 0.0,
+    };
+    let profile = Profile::parametric("RHS 300", shape, project.materials[0].id);
+    History::default()
+        .execute(&mut project, Command::AddProfile(profile.clone()))
+        .unwrap();
+    let mut column = project.new_column(ground, DVec2::new(3.0, 3.0), 0.0, 0);
+    let ElementKind::Column(payload) = &mut column.kind else {
+        unreachable!()
+    };
+    payload.section = CrossSection::Profile(profile.id);
+    let [column] = add(&mut project, vec![column])[..] else {
+        unreachable!()
+    };
+    let plan = ground_plan(&project);
+    let footprint = &plan.element(column).unwrap().footprint;
+    let expected = 0.3 * 0.3 - 0.26 * 0.26;
+    assert!(
+        (footprint.unsigned_area() - expected).abs() < 1e-9,
+        "{}",
+        footprint.unsigned_area()
+    );
+
+    let bounds = footprint.bounding_rect().unwrap().center();
+    let centre = DVec2::new(bounds.x, bounds.y);
+    assert_eq!(plan.candidates(centre, TOLERANCE, PickMode::BodiesEdgesNodes), []);
+    let fine = PickTolerance {
+        line: 0.001,
+        node: 0.001,
+    };
+    let in_the_wall = centre + DVec2::new(0.14, 0.0);
+    assert_eq!(
+        plan.candidates(in_the_wall, fine, PickMode::BodiesEdgesNodes),
+        [Candidate {
+            id: column,
+            hit: Hit::Body,
+            distance: 0.0
+        }]
+    );
 }

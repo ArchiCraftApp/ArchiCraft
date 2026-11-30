@@ -12,11 +12,12 @@
 //!
 //! A plan is also what clicks in a plan view hit (SEL-001, SEL-002): each
 //! element's lines, its footprint (its bodies projected to plan) and its
-//! nodes, indexed once when the plan is built ([`PlanDrawing::candidates`]).
+//! nodes, indexed once per plan ([`PlanDrawing::candidates`]).
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::OnceLock;
 
 use archicraft_model::units::{NumberFormat, UnitSettings, format_area};
 use archicraft_model::{Element, ElementId, MODEL_TOLERANCE, MaterialId, PartRef, Project, Space, StoreyId};
@@ -26,7 +27,6 @@ use rstar::RTree;
 use rstar::primitives::{GeomWithData, Line, Rectangle};
 
 use crate::evaluate::ModelGeometry;
-use crate::kinds::{self, EvalContext};
 use crate::slice::{loops_to_polygons, slice_loops};
 use crate::triangulate::triangulate;
 
@@ -42,10 +42,10 @@ pub struct PlanElement {
     pub overhead: Vec<[DVec2; 2]>,
     /// Wall reference line (WAL-007).
     pub reference_line: Option<[DVec2; 2]>,
-    /// The element's bodies projected to plan, through its kind's
-    /// [`GeometryKind::plan_footprint`](crate::GeometryKind::plan_footprint):
-    /// a click inside hits the body (SEL-002). Empty for an element the plan
-    /// draws no body of, such as a space, which its stamp stands for.
+    /// The element's bodies projected to plan, its geometry's
+    /// [`footprint`](crate::ElementGeometry::footprint): a click inside hits
+    /// the body (SEL-002). Empty for an element the plan draws no body of,
+    /// such as a space, which its stamp stands for.
     pub footprint: MultiPolygon<f64>,
     /// The element's nodes at their plan anchors (SEL-002, SEL-008): the
     /// [`PartRef::Node`] parts of its kind's `part_refs`, in that order, such
@@ -158,9 +158,11 @@ pub struct PlanDrawing {
     /// The plan symbols of the spaces in model order (SPC-001).
     pub stamps: Vec<PlanStamp>,
     /// The lines, nodes and regions of `elements` and the boundaries of
-    /// `stamps`, indexed when the plan is built ([`plan_drawing`]) for
-    /// [`PlanDrawing::candidates`].
-    index: PickIndex,
+    /// `stamps`, indexed by the first [`PlanDrawing::candidates`] and kept
+    /// with the plan, so that building a plan after an edit costs nothing
+    /// for picking until the pointer moves over it (NFR-PERF-006). A plan is
+    /// not changed after it is built: the index would not follow.
+    index: OnceLock<PickIndex>,
 }
 
 /// How a pick hits an element in plan (SEL-002), in the order candidates
@@ -436,12 +438,7 @@ pub fn plan_drawing(
         // A click hits the bodies the plan draws by their footprint and
         // their nodes (SEL-002); a space is hit by its stamp's boundary.
         if plan.draws_body() {
-            let ctx = EvalContext {
-                project,
-                element,
-                footprint: None,
-            };
-            plan.footprint = kinds::plan_footprint(&ctx, body);
+            plan.footprint.clone_from(&body.footprint);
             plan.nodes = element
                 .kind
                 .part_refs()
@@ -470,13 +467,12 @@ pub fn plan_drawing(
             }
         })
         .collect();
-    let index = PickIndex::new(&elements, &stamps);
     PlanDrawing {
         storey: Some(storey),
         elements,
         cut_regions,
         stamps,
-        index,
+        index: OnceLock::new(),
     }
 }
 
@@ -617,16 +613,6 @@ impl PlanElement {
         points_bounds(self.segments().iter().flatten())
     }
 
-    /// True if `p` is on this element: inside a cut region or within
-    /// `tolerance` of one of its lines.
-    pub fn hit(&self, p: DVec2, tolerance: f64) -> bool {
-        self.cut.iter().any(|poly| point_in_polygon(p, poly))
-            || self
-                .segments()
-                .iter()
-                .any(|[a, b]| segment_distance(p, *a, *b) <= tolerance)
-    }
-
     /// Area selection (SEL-003): fully inside the rectangle, or touching it.
     pub fn in_rect(&self, min: DVec2, max: DVec2, fully_inside: bool) -> bool {
         segments_in_rect(&self.segments(), self.bounds(), min, max, fully_inside)
@@ -636,7 +622,8 @@ impl PlanElement {
 
 impl PlanDrawing {
     /// The elements under `p` (SEL-001, SEL-002), each once with its best
-    /// hit, from the index built with the plan: nothing else is read.
+    /// hit, from the plan's index (built by the first call): nothing else
+    /// is read.
     ///
     /// An element is hit on a node within `tolerance.node`, on a line within
     /// `tolerance.line`, or, unless `mode` is
@@ -652,6 +639,7 @@ impl PlanDrawing {
     /// picks it.
     pub fn candidates(&self, p: DVec2, tolerance: PickTolerance, mode: PickMode) -> Vec<Candidate> {
         let q = coords(p);
+        let index = self.index.get_or_init(|| PickIndex::new(&self.elements, &self.stamps));
         let mut best: BTreeMap<u32, Best> = BTreeMap::new();
         let mut offer = |element: u32, hit: Hit, drawn: Drawn, distance: f64, node: u32| {
             let offered = Best {
@@ -672,11 +660,7 @@ impl PlanDrawing {
                 }
             }
         };
-        for entry in self
-            .index
-            .nodes
-            .locate_within_distance(q, search_radius_2(tolerance.node))
-        {
+        for entry in index.nodes.locate_within_distance(q, search_radius_2(tolerance.node)) {
             let (i, k) = entry.data;
             let element = &self.elements[i as usize];
             let (at, part) = element.nodes[k as usize];
@@ -686,11 +670,7 @@ impl PlanDrawing {
             }
         }
         let mut spaces: BTreeMap<u32, f64> = BTreeMap::new();
-        for entry in self
-            .index
-            .lines
-            .locate_within_distance(q, search_radius_2(tolerance.line))
-        {
+        for entry in index.lines.locate_within_distance(q, search_radius_2(tolerance.line)) {
             let [a, b] = [entry.geom().from, entry.geom().to].map(|[x, y]| DVec2::new(x, y));
             let distance = segment_distance(p, a, b);
             if distance > tolerance.line {
@@ -705,7 +685,7 @@ impl PlanDrawing {
             }
         }
         if mode == PickMode::BodiesEdgesNodes {
-            for entry in self.index.regions.locate_all_at_point(&q) {
+            for entry in index.regions.locate_all_at_point(&q) {
                 let (i, region) = entry.data;
                 let element = &self.elements[i as usize];
                 let (polygon, drawn) = match region {

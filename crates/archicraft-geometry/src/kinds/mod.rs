@@ -6,10 +6,10 @@
 //! bodies. Each kind's generator is one module here implementing
 //! [`GeometryKind`] for the model's payload, listed once in the
 //! `generators!` invocation below, which generates [`GENERATORS`] and the
-//! dispatch of [`local_extent`], [`evaluate`] and [`plan_footprint`]. Adding a kind's geometry
-//! is one module plus one line, as in the model's registry, and
-//! [`crate::evaluate`] stays generic. The IFCX writer joins the model's part
-//! classes and the part bodies by role.
+//! dispatch of [`local_extent`], [`evaluate`] and [`plan_footprint`].
+//! Adding a kind's geometry is one module plus one line, as in the model's
+//! registry, and [`crate::evaluate`] stays generic. The IFCX writer joins
+//! the model's part classes and the part bodies by role.
 //!
 //! A registry of its own, because the model must not depend on geometry
 //! (NFR-MNT-002, NFR-MNT-004). Test builds register the test kinds too (cargo
@@ -85,12 +85,15 @@ pub trait GeometryKind {
     /// model's `Kind::parts`, in that order and with those roles (IFX-016).
     fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ElementGeometry, GeometryError>;
 
-    /// The element's bodies `geometry` (its evaluation) projected to plan
-    /// (SEL-002): the region in which a click in a plan view hits its body.
-    /// By default the union of the faces of every body that look down
-    /// ([`bodies_footprint`]), which for a wall is the junction-resolved
-    /// footprint its body is extruded from; a kind that knows its plan
-    /// outline returns it instead. `ctx.footprint` is `None` here.
+    /// The element's bodies `geometry`, just evaluated from `ctx`, projected
+    /// to plan (SEL-002): the region in which a click in a plan view hits
+    /// its body, kept as [`ElementGeometry::footprint`]. By default the
+    /// union of the faces of every body that look down
+    /// ([`bodies_footprint`]). Asked only of a generator that leaves the
+    /// footprint empty: one that knows the outline its body is extruded
+    /// from, such as the wall's, slab's and space's, sets it in
+    /// [`GeometryKind::evaluate`] instead, so that it is neither computed
+    /// twice nor unioned from triangles.
     fn plan_footprint(&self, _ctx: &EvalContext<'_>, geometry: &ElementGeometry) -> MultiPolygon<f64> {
         bodies_footprint(geometry)
     }

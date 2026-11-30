@@ -20,6 +20,7 @@ use std::sync::Arc;
 use archicraft_model::{
     Element, ElementId, MODEL_TOLERANCE, MaterialId, Project, ProjectId, Rgb, StoreyId, StoreyList,
 };
+use geo::MultiPolygon;
 use glam::DVec3;
 
 use crate::GeometryError;
@@ -68,7 +69,7 @@ pub struct PartGeometry {
 }
 
 /// The evaluated geometry of one element, in storey coordinates.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ElementGeometry {
     pub parts: Vec<BodyPart>,
     /// Reference line of walls and axis of columns (IFX-035); empty for
@@ -77,6 +78,26 @@ pub struct ElementGeometry {
     /// The bodies of the parts of a compound element, one per entry of the
     /// model's `Kind::parts` in its order (IFX-016); empty for simple kinds.
     pub children: Vec<PartGeometry>,
+    /// The bodies projected to plan (SEL-002): set by the generator, or
+    /// else by [`evaluate_element`] through the kind's
+    /// [`GeometryKind::plan_footprint`](crate::GeometryKind::plan_footprint).
+    /// Computed once per evaluation, so that plans built after an edit reuse
+    /// the footprints of the elements it left alone. Empty for an element
+    /// without a body.
+    pub footprint: MultiPolygon<f64>,
+}
+
+impl Default for ElementGeometry {
+    /// No body, axis, parts or footprint: the geometry of a kind without a
+    /// body (ANN-002).
+    fn default() -> Self {
+        Self {
+            parts: Vec::new(),
+            axis: Vec::new(),
+            children: Vec::new(),
+            footprint: MultiPolygon(Vec::new()),
+        }
+    }
 }
 
 impl ElementGeometry {
@@ -305,5 +326,9 @@ pub fn evaluate_element(
     if top - bottom < MODEL_TOLERANCE {
         return Err(GeometryError::no_height());
     }
-    kinds::evaluate(&ctx)
+    let mut geometry = kinds::evaluate(&ctx)?;
+    if geometry.footprint.0.is_empty() {
+        geometry.footprint = kinds::plan_footprint(&ctx, &geometry);
+    }
+    Ok(geometry)
 }
