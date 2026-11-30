@@ -86,8 +86,9 @@ on its own.
      run's tag with the workflow's notes plus a line saying where the DMG came from. Pass the
      run's notes again: a run's record does not keep its inputs. It refuses, before cancelling
      or building anything, a checkout at another commit or with changes, a leg other than
-     macOS that did not pass, a macOS leg that passed (re-run the failed jobs instead) and a
-     release that exists. Report the release link it prints last, then remove the worktree.
+     macOS that did not pass, a macOS leg that passed (re-run the failed jobs instead), a
+     try-run started with `-f publish=false` (it checked neither CI nor the release: start a
+     real preview instead) and a release that exists. Report the release link it prints last, then remove the worktree.
 
 ## Trying a change to the workflow
 

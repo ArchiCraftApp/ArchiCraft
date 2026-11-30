@@ -6,8 +6,9 @@
 # Checks that it publishes the run's three packages, the local DMG and SHA256SUMS.txt under the
 # run's tag with the workflow's notes, cancels a run still in progress, and refuses (before
 # cancelling or building anything) a checkout at another commit or with changes, a leg other
-# than macOS that did not pass, a macOS leg that passed, a release that exists, a run of another
-# workflow and a machine that is not a Mac with Apple silicon.
+# than macOS that did not pass, a macOS leg that passed, a release that exists, a try-run started
+# with -f publish=false (or a prepare log that does not show the input), a run of another workflow
+# and a machine that is not a Mac with Apple silicon.
 # Usage: scripts/tests/test_publish_preview_local_dmg.sh
 set -eu
 root="$(git rev-parse --show-toplevel)"
@@ -59,7 +60,15 @@ set -eu
 echo "gh $*" >>"$STUB_LOG"
 case "$1 $2" in
 "run view")
-    cat "$STUB_DIR/run.json"
+    case "$*" in
+    # Like gh, which serves a run's logs only once the whole run has finished.
+    *--log*) echo "stub gh: run view --log is not available while the run goes on" >&2; exit 1 ;;
+    *) cat "$STUB_DIR/run.json" ;;
+    esac
+    ;;
+"api repos/{owner}/{repo}/actions/jobs/101/logs")
+    # The job-log endpoint, served for a finished job while the run goes on.
+    cat "$STUB_DIR/prepare.log"
     ;;
 "run download")
     shift 3
@@ -130,11 +139,18 @@ chmod +x "$bin/gh" "$bin/shasum" "$bin/uname"
 
 # job <name> <status> <conclusion>: one entry of the run's jobs.
 job() {
-    printf '{"name": "%s", "status": "%s", "conclusion": "%s"}' "$1" "$2" "$3"
+    # The prepare job's id is 101: the stub serves only its log, so the script reads that one.
+    case "$1" in
+    "Name and CI status") job_id=101 ;;
+    *) job_id=102 ;;
+    esac
+    printf '{"name": "%s", "status": "%s", "conclusion": "%s", "databaseId": %s}' "$1" "$2" "$3" "$job_id"
 }
 
 # write_run <run status> <macOS status> <macOS conclusion> [<job>=<status>/<conclusion>...]:
-# the run's JSON in $STUB_DIR/run.json; the other legs passed unless named.
+# the run's JSON in $STUB_DIR/run.json; the other legs passed unless named. The prepare job's
+# log, in $STUB_DIR/prepare.log, shows the step's environment as the job-log endpoint prints it,
+# with publish on unless $RUN_PUBLISH says otherwise (empty: no PUBLISH line at all).
 write_run() {
     run_status="$1" mac_status="$2" mac_conclusion="$3"
     shift 3
@@ -167,6 +183,15 @@ write_run() {
         fi
         printf ']}\n'
     } >"$STUB_DIR/run.json"
+    {
+        printf '2026-11-12T10:00:00.0000000Z ##[group]Run sha="$(git rev-parse HEAD)"\n'
+        printf '2026-11-12T10:00:00.0000000Z env:\n'
+        printf '2026-11-12T10:00:00.0000000Z   ALLOW_UNTESTED: false\n'
+        if [ -n "${RUN_PUBLISH-true}" ]; then
+            printf '2026-11-12T10:00:00.0000000Z   PUBLISH: %s\n' "${RUN_PUBLISH-true}"
+        fi
+        printf '2026-11-12T10:00:00.0000000Z ##[endgroup]\n'
+    } >"$STUB_DIR/prepare.log"
 }
 
 # fresh: a new stub state with the previous preview listed, a clean checkout and no build.
@@ -309,10 +334,24 @@ fresh macos-passed
 write_run in_progress completed success
 refuses "macOS leg passed" "Package (macOS) passed"
 
+# A run still going, so that the check would notice the refusal moving after the cancel.
 fresh exists
-write_run completed completed cancelled
+write_run in_progress queued ""
 touch "$STUB_DIR/exists"
 refuses "release exists" "Release $tag exists already"
+
+# A try-run (-f publish=false) skipped the prepare job's CI and release checks: never publish it.
+fresh publish-off
+RUN_PUBLISH=false
+write_run in_progress queued ""
+unset RUN_PUBLISH
+refuses "try-run with publish off" "ran with publish off"
+
+fresh publish-unknown
+RUN_PUBLISH=
+write_run in_progress queued ""
+unset RUN_PUBLISH
+refuses "prepare log without the publish input" "shows no PUBLISH input"
 
 fresh other-workflow
 RUN_WORKFLOW=CI

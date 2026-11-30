@@ -7,9 +7,10 @@
 # the other three packages are built but nothing is published. This script does what the
 # release job would have done, with the DMG from scripts/package-macos.sh on this Mac:
 #   1. checks that the run is a Preview release run whose legs other than macOS passed and whose
-#      macOS leg did not, that this checkout is at the run's commit without changes (the DMG's
-#      Info.plist names the commit with `git describe --dirty`) and this is a Mac with Apple
-#      silicon;
+#      macOS leg did not, that it was started to publish (its prepare job's log shows the input
+#      PUBLISH: true; a try-run with -f publish=false checked neither CI nor the release), that
+#      this checkout is at the run's commit without changes (the DMG's Info.plist names the
+#      commit with `git describe --dirty`) and this is a Mac with Apple silicon;
 #   2. downloads the Linux, Flatpak and Windows packages of the run and takes the preview's id
 #      and tag from their names; refuses when the release exists already;
 #   3. cancels the run if it is still going, so its macOS leg cannot publish later;
@@ -40,8 +41,8 @@ if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
     die "needs a Mac with Apple silicon (the preview's DMG is macos-arm64), this is $(uname -s) $(uname -m)"
 fi
 
-# The run: its commit, branch, state and link, then one line per job that stops the publish.
-# Jobs not created yet (the release job waits for the legs) are simply absent.
+# The run: its commit, branch, state, link and prepare job, then one line per job that stops the
+# publish. Jobs not created yet (the release job waits for the legs) are simply absent.
 run_json="$(gh run view "$run" --json headSha,headBranch,status,url,workflowName,jobs)"
 facts="$(printf '%s' "$run_json" | python3 -c '
 import json, sys
@@ -51,6 +52,7 @@ print(run["headBranch"])
 print(run["status"])
 print(run["url"])
 print(run["workflowName"])
+print(next((job["databaseId"] for job in run["jobs"] if job["name"] == "Name and CI status"), ""))
 for job in run["jobs"]:
     state = "%s/%s" % (job["status"], job["conclusion"] or "")
     if job["name"] == "Package (macOS)":
@@ -66,7 +68,8 @@ branch="$(sed -n 2p <<<"$facts")"
 run_status="$(sed -n 3p <<<"$facts")"
 run_url="$(sed -n 4p <<<"$facts")"
 run_workflow="$(sed -n 5p <<<"$facts")"
-problems="$(sed -n '6,$p' <<<"$facts")"
+prepare_job="$(sed -n 6p <<<"$facts")"
+problems="$(sed -n '7,$p' <<<"$facts")"
 
 if [ "$run_workflow" != "Preview release" ]; then
     die "run $run is a run of $run_workflow, not of Preview release ($workflow)"
@@ -75,6 +78,17 @@ if [ -n "$problems" ]; then
     die "run $run cannot be published with a local DMG; only the macOS leg may have missed:
 $problems"
 fi
+# A try-run (-f publish=false) skipped the prepare job's CI and release checks and may be of a
+# change branch: it must never become a preview. The run's inputs are not in its record, but the
+# prepare job's log shows the step's environment, PUBLISH among it. The job's own log endpoint
+# serves it while the run goes on (gh run view --log waits for the whole run to finish).
+publish_input="$(gh api "repos/{owner}/{repo}/actions/jobs/$prepare_job/logs" |
+    sed -nE 's/^.*[[:space:]]PUBLISH: ([a-z]+)[[:space:]]*$/\1/p' | head -n 1)"
+case "$publish_input" in
+true) ;;
+false) die "run $run ran with publish off (a try-run, -f publish=false): its prepare job checked neither CI nor the release; start a preview instead" ;;
+*) die "the log of run $run's prepare job (Name and CI status) shows no PUBLISH input; cannot tell a preview from a try-run" ;;
+esac
 if [ "$(git rev-parse HEAD)" != "$sha" ]; then
     die "this checkout is at $(git rev-parse HEAD), not at the run's commit $sha: build the DMG in a
 checkout of it (git worktree add --detach <dir> $sha)"
