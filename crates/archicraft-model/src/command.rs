@@ -32,7 +32,7 @@ use crate::relations::Relation;
 use crate::storey::{MAX_CUT_PLANE_HEIGHT, Storey, StoreyList};
 use crate::tolerance::near_zero;
 use crate::transfer::{SettingsSource, transfer_settings};
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformContext, TransformError};
 use crate::validate::{self, MAX_DECIMALS};
 
 /// What happens to the elements of a storey that is deleted (STR-004).
@@ -282,7 +282,7 @@ impl Command {
                 if !delta.is_finite() {
                     return Err(invalid("model-error-invalid-distance"));
                 }
-                plan_transform_elements(project, ids, &PlanTransform::translation(*delta))
+                plan_transform_elements(project, ids, &Transform::plan_move(*delta))
             }
             Command::InsertStorey {
                 reference,
@@ -939,23 +939,30 @@ fn plan_pick_up_settings(project: &Project, element: ElementId, into: KindTag) -
     Command::SetToolDefaults(defaults).plan(project)
 }
 
-/// Moves, rotates or mirrors elements through their kinds' transform hooks
-/// (EDT-001…EDT-003). A kind that cannot represent the result rejects the
-/// whole command.
+/// Transforms elements through their kinds' transform hooks (EDT-001,
+/// EDT-007). A kind that cannot represent the result rejects the whole
+/// command with a message naming the element and the reason.
 fn plan_transform_elements(
     project: &Project,
     ids: &[ElementId],
-    transform: &PlanTransform,
+    transform: &Transform,
 ) -> Result<Vec<Edit>, CommandError> {
     let transformed = ids
         .iter()
         .map(|id| {
             let mut e = find_element(project, *id)?.clone();
-            e.kind.transform(transform).map_err(|err| match err {
-                TransformError::Unsupported => {
-                    CommandError::Invalid(Message::new("model-error-transform-unsupported").text("name", &e.name))
+            let ctx = TransformContext::new(e.storey, &project.storeys);
+            e.kind = match e.kind.transform(transform, &ctx) {
+                Ok(transformed) => transformed.value,
+                Err(TransformError::Invalid(message)) => return Err(CommandError::Invalid(message)),
+                Err(TransformError::Unsupported { reason, .. }) => {
+                    return Err(CommandError::Invalid(
+                        Message::new("model-error-transform-unsupported")
+                            .text("name", &e.name)
+                            .nested("reason", reason),
+                    ));
                 }
-            })?;
+            };
             Ok(e)
         })
         .collect::<Result<Vec<_>, CommandError>>()?;

@@ -14,6 +14,7 @@ use archicraft_model::glam::DVec2;
 use archicraft_model::kinds::{Anchor, CrossSection, Dummy, KINDS};
 use archicraft_model::message::ALL_KEYS;
 use archicraft_model::template::default_metric_project;
+use archicraft_model::transform::{TransformClass, TransformError};
 use archicraft_model::units::{
     AngleUnit, AreaUnit, LengthUnit, NumberFormat, ParseError, SlopeFormat, UnitSettings, VolumeUnit, format_length,
 };
@@ -24,6 +25,23 @@ use archicraft_model::{
 use catalogue_check::{assert_catalogue_matches, variables_of_pattern};
 use fluent_syntax::ast::Entry;
 use fluent_syntax::parser;
+
+/// The refusals of transformations (EDT-007), as the model builds them: one
+/// per class and the profile column's own.
+fn transform_representatives() -> Vec<Message> {
+    let wall = KindTag::Wall.descriptor();
+    let mut messages: Vec<Message> = TransformClass::ALL
+        .into_iter()
+        .map(|class| TransformError::unsupported(wall, class).message().clone())
+        .collect();
+    let column = KindTag::Column.descriptor();
+    messages.push(
+        TransformError::refused(column, "model-transform-refused-profile-mirror")
+            .message()
+            .clone(),
+    );
+    messages
+}
 
 /// A representative message for every key in `ALL_KEYS`, with the arguments
 /// the model passes.
@@ -81,6 +99,7 @@ fn representatives() -> Vec<Message> {
     messages.extend(error_representatives());
     messages.extend(label_representatives());
     messages.extend(part_representatives());
+    messages.extend(transform_representatives());
     messages
 }
 
@@ -305,8 +324,16 @@ fn error_representatives() -> Vec<Message> {
         named("model-error-linked-element-too-high")
             .count("count", 1)
             .length("max", 1000.0),
-        named("model-error-transform-unsupported"),
+        named("model-error-transform-unsupported").nested(
+            "reason",
+            Message::new("model-transform-refused-tilted")
+                .nested("kinds", Message::new("model-kind-wall-noun").count("count", 2)),
+        ),
         Message::new("model-error-transfer-unsupported"),
+        Message::new("model-transform-not-finite"),
+        Message::new("model-transform-scale-not-positive"),
+        Message::new("model-transform-mirror-points-coincide"),
+        Message::new("model-transform-axis-zero"),
         Message::new("model-error-relation-end-missing").nested("relation", Message::new("model-relation-trim")),
         named("model-error-relation-self").nested("relation", Message::new("model-relation-junction")),
         named("model-error-relation-duplicate").nested("relation", Message::new("model-relation-host")),
@@ -538,6 +565,20 @@ fn model_errors_render_in_english_with_project_units() {
     assert_eq!(
         in_use(3),
         "Profile “IPE 300” is used by 3 elements; choose a replacement."
+    );
+    // EDT-007: a refused transformation names the kind, and a command
+    // names the element before it.
+    let tilted = TransformError::unsupported(KindTag::Wall.descriptor(), TransformClass::TiltedRotation);
+    assert_eq!(
+        render(tilted.message()),
+        "Only rotations about a vertical axis apply to walls."
+    );
+    let refused = Message::new("model-error-transform-unsupported")
+        .text("name", "W-001")
+        .nested("reason", tilted.message().clone());
+    assert_eq!(
+        render(&refused),
+        "W-001: Only rotations about a vertical axis apply to walls."
     );
 }
 

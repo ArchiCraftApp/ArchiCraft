@@ -131,7 +131,7 @@ model-error-duplicate-element-id = An element with this ID already exists.
 model-error-element-invalid = { $name }: { $reason }
 model-error-kind-change = An element cannot change its kind.
 model-error-element-not-movable = { $name } cannot be moved.
-model-error-transform-unsupported = { $name } cannot be transformed like this.
+model-error-transform-unsupported = { $name }: { $reason }
 model-error-transfer-unsupported = None of these settings apply here.
 model-error-duplicate-storey-id = A storey with this ID already exists.
 model-error-move-target-same = Choose another storey to move the elements to.
@@ -186,6 +186,23 @@ model-error-relation-self = { $name } cannot have a { $relation } relation with 
 model-error-relation-duplicate = { $name } already has this { $relation } relation.
 model-error-host-twice = { $name } already has a host.
 model-error-host-cycle = { $name } cannot be hosted by an element it hosts.
+
+## Transformations (EDT-001, EDT-006, EDT-007): invalid parameters, and the
+## refusals of element kinds, which a command shows after the element's name.
+## $kinds is the kind's noun in the plural (model-kind-*-noun).
+
+model-transform-not-finite = Enter finite values.
+model-transform-scale-not-positive = Scale factors must be greater than zero.
+model-transform-mirror-points-coincide = The mirror axis needs two different points.
+model-transform-axis-zero = The rotation axis needs a direction.
+model-transform-refused-move = Moving does not apply to { $kinds }.
+model-transform-refused-rotation = Rotating does not apply to { $kinds }.
+model-transform-refused-mirror = Mirroring does not apply to { $kinds }.
+model-transform-refused-vertical = Moving up or down does not apply to { $kinds }.
+model-transform-refused-scale = Resizing does not apply to { $kinds }.
+model-transform-refused-uneven-scale = Resizing by different factors along x and y does not apply to { $kinds }.
+model-transform-refused-tilted = Only rotations about a vertical axis apply to { $kinds }.
+model-transform-refused-profile-mirror = Mirroring does not apply to { $kinds } with a profile: its mirror image would be another profile.
 
 ## Element validation (ELM-017, EDT-018, EDT-019). $kind is an element kind
 ## noun, $class an IFC class name such as IfcWall.

@@ -38,7 +38,7 @@ use crate::project::{DefaultsSlot, Project};
 use crate::samples::FixtureBuilder;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformClass, TransformContext, TransformError, TransformSupport, Transformed};
 use crate::validate::{self, MAX_HEIGHT, MAX_THICKNESS, MIN_HEIGHT, MIN_THICKNESS};
 
 /// The largest angle of an end cut, exclusive, in degrees. The SRS gives no
@@ -548,6 +548,7 @@ impl Kind for Column {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
         part_roles: &[],
+        transforms: TransformSupport::PLAN_RIGID,
     };
 
     type Part = NoPart;
@@ -642,25 +643,32 @@ impl Kind for Column {
     /// the other way. A profile need not be symmetric and its mirror image is
     /// another profile, so a profile column refuses a mirror and stays
     /// unchanged.
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
-        if transform.is_mirror() && self.section.profile().is_some() {
-            return Err(TransformError::Unsupported);
+    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        let mirror = super::reverses(&plan);
+        if mirror && self.section.profile().is_some() {
+            // The mirror image of a profile is another profile (PRF-004).
+            return Err(TransformError::refused(
+                &Self::DESCRIPTOR,
+                "model-transform-refused-profile-mirror",
+            ));
         }
-        self.position = transform.apply(self.position);
-        if transform.is_translation() {
-            return Ok(());
+        let mut column = self.clone();
+        column.position = plan.transform_point2(column.position);
+        if t.class() == TransformClass::PlanTranslation {
+            return Ok(Transformed::new(column));
         }
-        if !transform.is_mirror() {
-            let turn = transform.apply_vector(DVec2::X);
-            self.rotation += turn.y.atan2(turn.x);
-            return Ok(());
+        if !mirror {
+            let turn = plan.transform_vector2(DVec2::X);
+            column.rotation += turn.y.atan2(turn.x);
+            return Ok(Transformed::new(column));
         }
-        let x_axis = transform.apply_vector(DVec2::from_angle(self.rotation));
-        self.rotation = x_axis.y.atan2(x_axis.x);
-        self.anchor = self.anchor.flipped_vertically();
-        self.top_cut = self.top_cut.mirrored();
-        self.bottom_cut = self.bottom_cut.mirrored();
-        Ok(())
+        let x_axis = plan.transform_vector2(DVec2::from_angle(column.rotation));
+        column.rotation = x_axis.y.atan2(x_axis.x);
+        column.anchor = column.anchor.flipped_vertically();
+        column.top_cut = column.top_cut.mirrored();
+        column.bottom_cut = column.bottom_cut.mirrored();
+        Ok(Transformed::new(column))
     }
 
     fn vertical_extent(&self, home: StoreyId, storeys: &StoreyList) -> Option<(f64, f64)> {

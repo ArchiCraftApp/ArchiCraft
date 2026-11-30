@@ -27,7 +27,8 @@
 //! [`Outline`]'s nodes and edges.
 //!
 //! The base and top of vertical kinds is a shared [`VerticalLink`] (ELM-006),
-//! and plan moves, rotations and mirrors go through [`Kind::transform`].
+//! and moves, rotations, mirrors and scales go through [`Kind::transform`],
+//! which accepts what [`KindDescriptor::transforms`] declares (EDT-007).
 //!
 //! # The test kinds
 //!
@@ -42,7 +43,7 @@
 //! benchmarks, so a normal or release build never contains the test kind,
 //! while `cargo test --workspace` builds every crate with it.
 
-use glam::DVec2;
+use glam::{DAffine2, DVec2};
 use serde::{Deserialize, Serialize};
 
 use crate::element::{Element, IfcClass, PredefinedType};
@@ -55,7 +56,7 @@ use crate::project::DefaultsSlot;
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformClass, TransformContext, TransformError, TransformSupport, Transformed};
 
 mod member;
 mod vertical;
@@ -143,6 +144,10 @@ pub struct KindDescriptor {
     /// `Part_1` (IFX-016); [`Kind::part_ref_for_role`] maps each to its
     /// selectable part (SEL-008). Empty for a kind without compound parts.
     pub part_roles: &'static [&'static str],
+    /// The transformations [`Kind::transform`] accepts (EDT-007); it
+    /// refuses every other [`TransformClass`]. The user interface checks it
+    /// before it offers a transformation.
+    pub transforms: TransformSupport,
 }
 
 /// A link from an element to a specific storey by ID (ELM-006). Relative
@@ -264,11 +269,17 @@ pub trait Kind: Sized {
         Ok(())
     }
 
-    /// Moves, rotates or mirrors the element in plan (EDT-001…EDT-003).
-    /// Every kind supports translations. A kind that cannot represent the
-    /// result refuses with [`TransformError::Unsupported`] and stays
-    /// unchanged.
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError>;
+    /// The element transformed by `t` (EDT-001, EDT-006, EDT-007): its
+    /// parameters transformed, so a mirror mirrors parameters, not meshes,
+    /// with notes on what could not be applied, such as a thickness a scale
+    /// leaves as it was. Accepts exactly the classes of
+    /// [`KindDescriptor::transforms`], every kind plan moves, and refuses the
+    /// others with [`TransformError::Unsupported`] naming the kind
+    /// ([`TransformError::unsupported`]); an element may also refuse an
+    /// accepted class for a reason of its own. `t` is valid
+    /// ([`Transform::validate`]); `ctx` gives the storeys a vertical move is
+    /// checked against.
+    fn transform(&self, t: &Transform, ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError>;
 
     /// Absolute bottom and top elevations for an element on `home`
     /// (ELM-005, ELM-006). Storey links are resolved against `storeys`, so
@@ -399,17 +410,37 @@ pub(crate) fn plan_bounds_of(points: impl IntoIterator<Item = DVec2>) -> Option<
         .reduce(|(lo, hi), (l, h)| (lo.min(l), hi.max(h)))
 }
 
+/// The plan part of `t` for a kind whose parameters are plan positions and
+/// directions only (EDT-001, EDT-007): refuses, naming the kind, a class
+/// `descriptor` does not accept and, whatever it declares, a vertical move
+/// and a tilted rotation, which such parameters cannot represent.
+pub(crate) fn plan_part(t: &Transform, descriptor: &KindDescriptor) -> Result<DAffine2, TransformError> {
+    let class = t.class();
+    let representable = !matches!(class, TransformClass::Vertical | TransformClass::TiltedRotation);
+    match t.plan() {
+        Some(plan) if representable && descriptor.transforms.accepts(class) => Ok(plan),
+        _ => Err(TransformError::unsupported(descriptor, class)),
+    }
+}
+
+/// Whether the plan map reverses orientation, as a mirror does, which swaps
+/// the sides of lines and turns counter-clockwise polygons clockwise.
+pub(crate) fn reverses(plan: &DAffine2) -> bool {
+    plan.matrix2.determinant() < 0.0
+}
+
 /// Transforms every ring of `outline` point by point. A mirror reverses the
 /// orientation, so each ring is reversed as well, keeping its first point
 /// first: node `j` becomes node `n - j` (mod `n`) and each edge stays between
 /// its nodes. The outer ring stays counter-clockwise and the holes clockwise
 /// (SLB-001, SPC-001).
-pub(crate) fn transform_outline(outline: &mut Outline, transform: &PlanTransform) {
+pub(crate) fn transform_outline(outline: &mut Outline, plan: &DAffine2) {
+    let mirror = reverses(plan);
     for ring in &mut outline.rings {
         for vertex in &mut ring.vertices {
-            vertex.point = transform.apply(vertex.point);
+            vertex.point = plan.transform_point2(vertex.point);
         }
-        if transform.is_mirror() && ring.len() > 1 {
+        if mirror && ring.len() > 1 {
             ring.reverse();
             ring.vertices.rotate_right(1);
         }
@@ -590,10 +621,12 @@ macro_rules! kinds {
                 }
             }
 
-            /// See [`Kind::transform`].
-            pub fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
+            /// See [`Kind::transform`]; first rejects invalid parameters
+            /// ([`Transform::validate`]). Leaves the element as it is.
+            pub fn transform(&self, t: &Transform, ctx: &TransformContext<'_>) -> Result<Transformed<ElementKind>, TransformError> {
+                t.validate()?;
                 match self {
-                    $($(#[$meta])* ElementKind::$Payload(k) => k.transform(transform),)+
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.transform(t, ctx).map(|r| r.map(ElementKind::$Payload)),)+
                 }
             }
 

@@ -13,7 +13,7 @@ use crate::project::{DefaultsSlot, Project};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
 use crate::validate;
 
 /// Which face of a slab its elevation refers to (SLB-002).
@@ -189,6 +189,7 @@ impl Kind for Slab {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
         part_roles: &[],
+        transforms: TransformSupport::PLAN_RIGID,
     };
 
     type Part = SlabPart;
@@ -208,9 +209,11 @@ impl Kind for Slab {
 
     /// Keeps the outline counter-clockwise and the holes clockwise, also
     /// when mirrored (SLB-001).
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
-        transform_outline(&mut self.outline, transform);
-        Ok(())
+    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        let mut slab = self.clone();
+        transform_outline(&mut slab.outline, &plan);
+        Ok(Transformed::new(slab))
     }
 
     /// The reference face is at the offset above the home storey (SLB-002).

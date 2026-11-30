@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{ElementId, GroupId, LayerId, StoreyId};
 pub use crate::kinds::{ElementKind, KindTag};
 use crate::storey::StoreyList;
-use crate::transform::PlanTransform;
+use crate::transform::{Transform, TransformContext};
 
 /// IFC class of an element or a compound part (ELM-011): the twenty
 /// classes of Appendix D.5 followed by the other classes of Table 5-1.
@@ -425,10 +425,17 @@ impl TopLink {
 
 impl ElementKind {
     /// Translates the element in plan through [`ElementKind::transform`]
-    /// (EDT-001). Every kind supports translations.
+    /// (EDT-001). Every kind supports plan moves, which do not depend on
+    /// storeys; a non-finite `delta` leaves the element as it is.
     pub fn translate(&mut self, delta: DVec2) {
-        let translated = self.transform(&PlanTransform::translation(delta));
-        debug_assert!(translated.is_ok(), "every kind supports translations");
+        let translated = self.transform(&Transform::plan_move(delta), &TransformContext::plan());
+        debug_assert!(
+            translated.is_ok() || !delta.is_finite(),
+            "every kind supports plan moves"
+        );
+        if let Ok(translated) = translated {
+            *self = translated.value;
+        }
     }
 }
 

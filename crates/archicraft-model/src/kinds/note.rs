@@ -17,7 +17,7 @@ use crate::ids::{ElementId, StoreyId};
 use crate::message::Message;
 use crate::project::Project;
 use crate::storey::StoreyList;
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
 use crate::validate;
 
 /// A line of text at a plan point of a drafting view.
@@ -122,6 +122,7 @@ impl Kind for Note {
         template_defaults: None,
         fields: FIELDS,
         part_roles: &[],
+        transforms: TransformSupport::PLAN_RIGID,
     };
 
     type Part = NoPart;
@@ -135,9 +136,12 @@ impl Kind for Note {
     }
 
     /// The point moves, rotates and mirrors; the text keeps its reading.
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
-        self.at = transform.apply(self.at);
-        Ok(())
+    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        Ok(Transformed::new(Self {
+            at: plan.transform_point2(self.at),
+            ..self.clone()
+        }))
     }
 
     fn vertical_extent(&self, home: StoreyId, storeys: &StoreyList) -> Option<(f64, f64)> {

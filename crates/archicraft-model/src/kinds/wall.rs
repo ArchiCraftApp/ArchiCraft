@@ -14,7 +14,7 @@ use crate::project::{DefaultsSlot, Project};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
 use crate::validate;
 
 /// Location of a wall's reference line within its thickness (WAL-003).
@@ -348,6 +348,7 @@ impl Kind for Wall {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
         part_roles: &[],
+        transforms: TransformSupport::PLAN_RIGID,
     };
 
     type Part = WallPart;
@@ -368,17 +369,22 @@ impl Kind for Wall {
         Ok(self.clone())
     }
 
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
-        let (start, end) = (transform.apply(self.start), transform.apply(self.end));
+    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        let (start, end) = (plan.transform_point2(self.start), plan.transform_point2(self.end));
         // A mirror swaps the sides of the reference line. Swapping the ends
         // keeps the exterior face on the right, now on the mirrored exterior
         // side (WAL-003).
-        (self.start, self.end) = if transform.is_mirror() {
+        let (start, end) = if super::reverses(&plan) {
             (end, start)
         } else {
             (start, end)
         };
-        Ok(())
+        Ok(Transformed::new(Self {
+            start,
+            end,
+            ..self.clone()
+        }))
     }
 
     fn vertical_extent(&self, home: StoreyId, storeys: &StoreyList) -> Option<(f64, f64)> {

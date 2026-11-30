@@ -1377,7 +1377,7 @@
       "status": "missing",
       "remaining_effort": "L",
       "evidence": "",
-      "gap": "Move exists only as a model command (Command::MoveElements, crates/archicraft-model/src/command.rs:53): no tool, menu item, shortcut, drag or context-menu entry invokes it, so there is no live preview and no INP-001 point input for the vector in the app; point input supports the needed steps (Expect, crates/archicraft-app/src/input/consumer.rs:34), exercised only by test stubs. Rotate and mirror exist as PlanTransform (crates/archicraft-model/src/transform.rs:21) with per-kind hooks (Kind::transform, crates/archicraft-model/src/kinds/mod.rs:271), but no command applies them. Vertical move (signed ΔZ changing base_offset/offset) has no command: MoveElements takes a plan vector only.",
+      "gap": "Move exists only as a model command (Command::MoveElements, crates/archicraft-model/src/command.rs:53): no tool, menu item, shortcut, drag or context-menu entry invokes it, so there is no live preview and no INP-001 point input for the vector in the app; point input supports the needed steps (Expect, crates/archicraft-app/src/input/consumer.rs:34), exercised only by test stubs. Move (with a vertical part), rotate and mirror exist as the Transform enum (crates/archicraft-model/src/transform.rs:30) applied through the per-kind hook (Kind::transform, crates/archicraft-model/src/kinds/mod.rs:282), but no command applies rotate, mirror or a vertical move, and no kind accepts a vertical move yet (archicraft-on8i.2).",
       "depends_on": []
     },
     {
@@ -1444,10 +1444,10 @@
       "id": "EDT-007",
       "priority": "M",
       "section": "4.8",
-      "status": "missing",
-      "remaining_effort": "L",
+      "status": "partial",
+      "remaining_effort": "M",
       "evidence": "",
-      "gap": "No 3D rotation; free-form solids, imported elements and objects do not exist; no mechanism tells the user a transform cannot be applied (no transforms exist).",
+      "gap": "Every kind declares the transformation classes it accepts (KindDescriptor::transforms, crates/archicraft-model/src/kinds/mod.rs:150; TransformSupport, crates/archicraft-model/src/transform.rs:109) and its hook refuses the others with TransformError::Unsupported naming the kind (crates/archicraft-model/src/transform.rs:138), for example a rotation about a tilted axis for walls; invalid parameters are rejected first (Transform::validate, crates/archicraft-model/src/transform.rs:301). Tests: each_kind_refuses_exactly_what_its_descriptor_excludes and invalid_and_tilted_transforms_are_refused_with_a_message (crates/archicraft-model/tests/kind_hooks.rs:595, :695); MoveElements reports a refusal as model-error-transform-unsupported with the reason (plan_transform_elements, crates/archicraft-model/src/command.rs:945). Missing: no kind accepts a rotation about a tilted axis: free-form solids, imported elements and objects do not exist yet. No command applies rotate, mirror or scale (archicraft-q8rs), and the user interface neither pre-checks the declared support nor shows a refusal (archicraft-t362).",
       "depends_on": []
     },
     {

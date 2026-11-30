@@ -23,7 +23,7 @@ use crate::profile::ProfileUsage;
 use crate::project::Project;
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
 use crate::validate;
 
 /// The test kind's selectable parts (SEL-008): one variant per part
@@ -236,6 +236,7 @@ impl Kind for Dummy {
         template_defaults: None,
         fields: &FIELDS,
         part_roles: &ROLES,
+        transforms: TransformSupport::TRANSLATION,
     };
 
     type Part = DummyPart;
@@ -283,12 +284,12 @@ impl Kind for Dummy {
 
     /// Only translations: an axis-aligned rectangle cannot represent a
     /// rotated or mirrored one.
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
-        if !transform.is_translation() {
-            return Err(TransformError::Unsupported);
-        }
-        self.origin = transform.apply(self.origin);
-        Ok(())
+    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        Ok(Transformed::new(Self {
+            origin: plan.transform_point2(self.origin),
+            ..self.clone()
+        }))
     }
 
     fn vertical_extent(&self, home: StoreyId, storeys: &StoreyList) -> Option<(f64, f64)> {

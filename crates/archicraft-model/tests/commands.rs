@@ -2921,7 +2921,7 @@ fn point_set(points: impl IntoIterator<Item = DVec2>) -> Vec<(i64, i64)> {
 fn rotating_a_text_turns_its_anchor_and_angle() {
     use std::f64::consts::FRAC_PI_2;
 
-    use archicraft_model::transform::PlanTransform;
+    use archicraft_model::transform::{Transform, TransformContext};
 
     let mut p = default_metric_project();
     let mut h = History::default();
@@ -2932,10 +2932,17 @@ fn rotating_a_text_turns_its_anchor_and_angle() {
     let added = content(&p);
 
     let mut turned = p.element(id).unwrap().clone();
-    turned
+    turned.kind = turned
         .kind
-        .transform(&PlanTransform::rotation(DVec2::new(1.0, 1.0), FRAC_PI_2))
-        .unwrap();
+        .transform(
+            &Transform::Rotate {
+                center: DVec2::new(1.0, 1.0),
+                angle: FRAC_PI_2,
+            },
+            &TransformContext::plan(),
+        )
+        .unwrap()
+        .value;
     h.execute(&mut p, Command::UpdateElements(vec![turned])).unwrap();
     let text = text_of(&p, id);
     assert!(text.anchor.distance(DVec2::new(1.0, 3.0)) < 1e-12, "{}", text.anchor);
@@ -2965,7 +2972,7 @@ fn rotating_a_text_turns_its_anchor_and_angle() {
 #[test]
 fn mirroring_a_text_keeps_it_readable() {
     use archicraft_model::kinds::Kind;
-    use archicraft_model::transform::PlanTransform;
+    use archicraft_model::transform::{Transform, TransformContext};
 
     let p = default_metric_project();
     let size = DVec2::new(2.0, 0.5);
@@ -2978,28 +2985,33 @@ fn mirroring_a_text_keeps_it_readable() {
     for angle in [0.0, 0.5, -1.2, std::f64::consts::FRAC_PI_2, 2.8] {
         for anchor_pos in AnchorPos::ALL {
             for (a, b) in axes {
-                let mirror = PlanTransform::mirror(a, b).unwrap();
+                let mirror = Transform::Mirror { a, b };
+                let plan = mirror.plan().unwrap();
+                let ctx = TransformContext::plan();
                 let mut element = p.new_text(ground(&p), DVec2::new(3.0, 1.0), "Hall", 0);
                 let text = element.as_text_mut().unwrap();
                 text.angle = angle;
                 text.anchor_pos = anchor_pos;
                 let before = text.clone();
-                text.transform(&mirror).unwrap();
+                *text = text.transform(&mirror, &ctx).unwrap().value;
                 let case = format!("angle {angle}, {anchor_pos:?}, axis {a} {b}");
-                assert!(text.anchor.distance(mirror.apply(before.anchor)) < 1e-12, "{case}");
+                assert!(
+                    text.anchor.distance(plan.transform_point2(before.anchor)) < 1e-12,
+                    "{case}"
+                );
                 let reading = archicraft_model::text::upright(text.angle);
                 assert!(
                     (reading - text.angle).abs() < 1e-9,
                     "{case}: reads upright, {}",
                     text.angle
                 );
-                let mirrored = point_set(block_corners(&before, size).map(|c| mirror.apply(c)));
+                let mirrored = point_set(block_corners(&before, size).map(|c| plan.transform_point2(c)));
                 assert_eq!(
                     point_set(block_corners(text, size)),
                     mirrored,
                     "{case}: covers the mirror image"
                 );
-                text.transform(&mirror).unwrap();
+                *text = text.transform(&mirror, &ctx).unwrap().value;
                 assert!(text.anchor.distance(before.anchor) < 1e-9, "{case}");
                 let half_turns = (text.angle - before.angle) / std::f64::consts::PI;
                 assert!(
@@ -3514,7 +3526,7 @@ fn same_points(a: &[DVec2], b: &[DVec2]) -> bool {
 #[test]
 fn rotating_and_mirroring_a_column_moves_its_section_with_it() {
     use archicraft_model::kinds::{Anchor, ColumnCut, CrossSection};
-    use archicraft_model::transform::PlanTransform;
+    use archicraft_model::transform::{Transform, TransformContext};
 
     let mut p = default_metric_project();
     let mut h = History::default();
@@ -3536,17 +3548,23 @@ fn rotating_and_mirroring_a_column_moves_its_section_with_it() {
         corners[0].distance(original.position) < 1e-12,
         "the anchor is the bottom-left corner"
     );
-    let transform = |p: &mut Project, h: &mut History, t: &PlanTransform| {
+    let transform = |p: &mut Project, h: &mut History, t: &Transform| {
         let mut element = p.element(id).unwrap().clone();
-        element.kind.transform(t).unwrap();
+        element.kind = element.kind.transform(t, &TransformContext::plan()).unwrap().value;
         h.execute(p, Command::UpdateElements(vec![element])).unwrap();
     };
 
-    let turn = PlanTransform::rotation(DVec2::new(1.0, 0.0), std::f64::consts::FRAC_PI_2);
+    let turn = Transform::Rotate {
+        center: DVec2::new(1.0, 0.0),
+        angle: std::f64::consts::FRAC_PI_2,
+    };
     transform(&mut p, &mut h, &turn);
     let turned = column_of(&p, id);
     assert!((turned.rotation - (0.3 + std::f64::consts::FRAC_PI_2)).abs() < 1e-12);
-    let expected: Vec<DVec2> = corners.iter().map(|q| turn.apply(*q)).collect();
+    let expected: Vec<DVec2> = corners
+        .iter()
+        .map(|q| turn.plan().unwrap().transform_point2(*q))
+        .collect();
     assert!(
         same_points(&column_corners(turned), &expected),
         "{:?}",
@@ -3555,16 +3573,27 @@ fn rotating_and_mirroring_a_column_moves_its_section_with_it() {
     h.undo(&mut p).unwrap();
     assert_eq!(column_of(&p, id), &original);
 
-    let mirror = PlanTransform::mirror(DVec2::new(0.0, 3.0), DVec2::new(5.0, 4.0)).unwrap();
+    let mirror = Transform::Mirror {
+        a: DVec2::new(0.0, 3.0),
+        b: DVec2::new(5.0, 4.0),
+    };
     transform(&mut p, &mut h, &mirror);
     let mirrored = column_of(&p, id).clone();
-    let expected: Vec<DVec2> = corners.iter().map(|q| mirror.apply(*q)).collect();
+    let expected: Vec<DVec2> = corners
+        .iter()
+        .map(|q| mirror.plan().unwrap().transform_point2(*q))
+        .collect();
     assert!(
         same_points(&column_corners(&mirrored), &expected),
         "{:?}",
         column_corners(&mirrored)
     );
-    assert!(mirrored.position.distance(mirror.apply(original.position)) < 1e-12);
+    assert!(
+        mirrored
+            .position
+            .distance(mirror.plan().unwrap().transform_point2(original.position))
+            < 1e-12
+    );
     assert_eq!(mirrored.anchor, Anchor::TopLeft);
     assert_eq!(mirrored.top_cut, ColumnCut::Angle(-0.2));
     transform(&mut p, &mut h, &mirror);
@@ -3584,7 +3613,7 @@ fn rotating_and_mirroring_a_column_moves_its_section_with_it() {
 #[test]
 fn a_profile_column_is_bounded_by_its_profile_and_refuses_a_mirror() {
     use archicraft_model::kinds::{Anchor, CrossSection};
-    use archicraft_model::transform::{PlanTransform, TransformError};
+    use archicraft_model::transform::{Transform, TransformContext, TransformError};
 
     let mut p = default_metric_project();
     let mut h = History::default();
@@ -3617,21 +3646,32 @@ fn a_profile_column_is_bounded_by_its_profile_and_refuses_a_mirror() {
     assert_eq!(element.kind.plan_bounds(), Some((column.position, column.position)));
 
     let mut turned = element.clone();
-    turned
+    turned.kind = turned
         .kind
-        .transform(&PlanTransform::rotation(
-            DVec2::new(2.0, 1.0),
-            std::f64::consts::FRAC_PI_2,
-        ))
-        .unwrap();
+        .transform(
+            &Transform::Rotate {
+                center: DVec2::new(2.0, 1.0),
+                angle: std::f64::consts::FRAC_PI_2,
+            },
+            &TransformContext::plan(),
+        )
+        .unwrap()
+        .value;
     let (lo, hi) = p.plan_bounds(&turned).unwrap();
     assert!(
         lo.distance(DVec2::new(2.0, 0.9)) < 1e-12 && hi.distance(DVec2::new(2.2, 1.0)) < 1e-12,
         "{lo} {hi}"
     );
 
-    let mut mirrored = element.clone();
-    let mirror = PlanTransform::mirror(DVec2::new(0.0, 3.0), DVec2::new(5.0, 4.0)).unwrap();
-    assert_eq!(mirrored.kind.transform(&mirror), Err(TransformError::Unsupported));
-    assert_eq!(&mirrored, element, "a refused mirror changes nothing");
+    let mirror = Transform::Mirror {
+        a: DVec2::new(0.0, 3.0),
+        b: DVec2::new(5.0, 4.0),
+    };
+    let Err(TransformError::Unsupported { kind_noun, reason }) =
+        element.kind.transform(&mirror, &TransformContext::plan())
+    else {
+        panic!("a profile column refuses a mirror");
+    };
+    assert_eq!(kind_noun, "model-kind-column-noun");
+    assert_eq!(reason.key(), "model-transform-refused-profile-mirror");
 }

@@ -22,7 +22,7 @@ use crate::outline::Outline;
 use crate::project::{DefaultsSlot, Project};
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
-use crate::transform::{PlanTransform, TransformError};
+use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
 use crate::validate;
 
 /// Where the boundary of a space comes from (SPC-001, SPC-002).
@@ -201,6 +201,7 @@ impl Kind for Space {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
         part_roles: &[],
+        transforms: TransformSupport::PLAN_RIGID,
     };
 
     type Part = NoPart;
@@ -214,15 +215,15 @@ impl Kind for Space {
     /// The boundary and the seed move with the space and the stamp offset
     /// turns with it, unchanged by a move; the boundary stays oriented when
     /// mirrored.
-    fn transform(&mut self, transform: &PlanTransform) -> Result<(), TransformError> {
-        transform_outline(&mut self.boundary, transform);
-        if let BoundarySource::Detected { seed, .. } = &mut self.source {
-            *seed = transform.apply(*seed);
+    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        let mut space = self.clone();
+        transform_outline(&mut space.boundary, &plan);
+        if let BoundarySource::Detected { seed, .. } = &mut space.source {
+            *seed = plan.transform_point2(*seed);
         }
-        if !transform.is_translation() {
-            self.stamp_offset = transform.apply(self.stamp_offset) - transform.apply(DVec2::ZERO);
-        }
-        Ok(())
+        space.stamp_offset = plan.transform_vector2(space.stamp_offset);
+        Ok(Transformed::new(space))
     }
 
     fn vertical_extent(&self, home: StoreyId, storeys: &StoreyList) -> Option<(f64, f64)> {
@@ -301,10 +302,14 @@ mod tests {
     /// its stamp offset is mirrored without the translation.
     #[test]
     fn a_mirrored_space_keeps_its_boundary_oriented() {
-        let mut space = detected(DVec2::new(0.75, 0.75));
-        let mirror = PlanTransform::mirror(DVec2::new(2.0, 0.0), DVec2::new(2.0, 1.0))
-            .unwrap_or_else(|| unreachable!("the axis has a direction"));
-        space.transform(&mirror).unwrap_or_else(|e| panic!("{e:?}"));
+        let mirror = Transform::Mirror {
+            a: DVec2::new(2.0, 0.0),
+            b: DVec2::new(2.0, 1.0),
+        };
+        let space = detected(DVec2::new(0.75, 0.75))
+            .transform(&mirror, &TransformContext::plan())
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .value;
         assert!(space.boundary.outer().is_counter_clockwise());
         assert!(!space.boundary.holes()[0].is_counter_clockwise());
         assert_eq!(space.boundary.outer().node(0), DVec2::new(4.0, 0.0));
@@ -324,10 +329,10 @@ mod tests {
     /// keeps its stamp offset.
     #[test]
     fn a_moved_space_keeps_its_stamp_offset() {
-        let mut space = detected(DVec2::splat(0.75));
-        space
-            .transform(&PlanTransform::translation(DVec2::new(3.0, -1.0)))
-            .unwrap_or_else(|e| panic!("{e:?}"));
+        let space = detected(DVec2::splat(0.75))
+            .transform(&Transform::plan_move(DVec2::new(3.0, -1.0)), &TransformContext::plan())
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .value;
         assert_eq!(space.boundary.outer().node(0), DVec2::new(3.0, -1.0));
         assert_eq!(
             space.source,
