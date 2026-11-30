@@ -19,7 +19,9 @@
 //! `save … --indented` saves the indented form (IFX-008) instead.
 //! `memory large <out> mesh [points]` writes the golden file with one large
 //! attribute (archicraft-k9w2): a body mesh, by default of 450,000 points
-//! (22.5 MB); `memory load` opens it.
+//! (22.5 MB); `memory large <out> mesh-format-1 [points]` the frozen file of
+//! format 1 with such a mesh, which opening migrates (archicraft-uvi9j);
+//! `memory load` opens either.
 
 #[path = "../tests/memory_probe/mod.rs"]
 mod memory_probe;
@@ -34,7 +36,7 @@ use memory_probe::CountingAllocator;
 #[global_allocator]
 static HEAP: CountingAllocator = CountingAllocator;
 
-const USAGE: &str = "usage: memory repro <out> [slabs, default 400] | memory large <out> mesh [points] \
+const USAGE: &str = "usage: memory repro <out> [slabs, default 400] | memory large <out> mesh|mesh-format-1 [points] \
      | memory save <in> <out> [--indented] | memory load <in>";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -89,6 +91,7 @@ fn main() -> Result<()> {
         ["large", out, attribute, rest @ ..] => {
             let (build, default): (fn(usize) -> Vec<u8>, usize) = match *attribute {
                 "mesh" => (memory_probe::large_mesh, 450_000),
+                "mesh-format-1" => (memory_probe::large_mesh_of_format_1, 450_000),
                 _ => return Err(USAGE.into()),
             };
             let points = match rest {

@@ -699,8 +699,13 @@ mesh`: the golden file with a body mesh of 450,000 points, 22.5 MB). It loads in
 its bytes, where the tree of the mesh took 394 MB: validation reads it without a tree, and the
 reader never reads it. Validating it needs at most a hundredth of the file beyond what
 validating the golden file without the mesh needs (about 0.23 MB since format 3, the file's
-declarations and nodes, which grow with the `archicraft::` schema and not with the mesh). A slab attribute
-is still read as a tree before the point limit rejects it (archicraft-k9w2.2).
+declarations and nodes, which grow with the `archicraft::` schema and not with the mesh). The
+bound holds as well for the frozen file of format 1 with such a mesh (`memory large <file>
+mesh-format-1`), which opening migrates with every step: a migration parses only the attributes
+its steps change, the project among them, and keeps the others raw text (archicraft-uvi9j), so
+it loads in 0.6 MB beyond its bytes, where the tree of the whole file that the migration built
+before took 546 MB. A slab attribute is still read as a tree before the point limit rejects it
+(archicraft-k9w2.2).
 
 The reader's container parser, `validate::parse_raw`, accepts exactly the files that
 `validate::parse` accepts, which holds attribute values as trees, and rejects the others with

@@ -1,8 +1,9 @@
 //! Memory of saving and opening (NFR-SEC-003, archicraft-4rrc): the writer
 //! holds the output and one node at a time, the reader the file's bytes and
 //! one attribute that it reads at a time as a JSON tree, never a tree of the
-//! whole file, and validation checks attribute values without trees
-//! (archicraft-k9w2), so a valid project that saves to tens of megabytes
+//! whole file, validation checks attribute values without trees
+//! (archicraft-k9w2) and a migration parses only the attributes it changes
+//! (archicraft-uvi9j), so a valid project that saves to tens of megabytes
 //! does not need gigabytes.
 //! docs/testing.md (Fuzzing) records the measurements of the full-size input
 //! (`examples/memory.rs`).
@@ -12,7 +13,8 @@ mod memory_probe;
 use std::sync::Mutex;
 
 use archicraft_geometry::ModelGeometry;
-use archicraft_ifcx::{WriteOptions, validate};
+use archicraft_ifcx::alpha::schema::FORMAT_VERSION;
+use archicraft_ifcx::{Severity, WriteOptions, validate};
 use memory_probe::CountingAllocator;
 
 #[global_allocator]
@@ -198,6 +200,36 @@ fn loading_a_file_with_one_large_attribute_builds_no_tree_of_it() {
     assert!(
         peak <= LOAD_FACTOR * bytes.len(),
         "loading {} bytes needed a peak of {peak} bytes, {:.3} times the file",
+        bytes.len(),
+        peak as f64 / bytes.len() as f64
+    );
+}
+
+/// NFR-SEC-003, IFX-062: opening a file of format 1 whose one attribute, a
+/// body mesh, has more than 20 MB of text runs every migration step and
+/// needs a peak heap of at most [`LOAD_FACTOR`] times the file beyond its
+/// bytes: the migration parses only the attributes its steps change, the
+/// project among them, and no step changes a mesh, so the mesh stays raw text
+/// (archicraft-uvi9j).
+#[test]
+fn migrating_a_file_with_one_large_attribute_builds_no_tree_of_it() {
+    let _serial = MEASURING.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = memory_probe::large_mesh_of_format_1(MESH_POINTS);
+    assert!(bytes.len() > LARGE_ATTRIBUTE, "the file has only {} bytes", bytes.len());
+    let before = memory_probe::start();
+    let outcome = archicraft_ifcx::load(&bytes).expect("the file loads");
+    let peak = memory_probe::peak() - before;
+    let migrated = outcome.migrated.as_ref().expect("the file is migrated");
+    assert_eq!((migrated.from, migrated.to), (1, FORMAT_VERSION), "{migrated:?}");
+    assert_eq!(outcome.project.elements.len(), 12);
+    assert!(
+        outcome.problems.iter().all(|p| p.severity == Severity::Info),
+        "{:?}",
+        outcome.problems
+    );
+    assert!(
+        peak <= LOAD_FACTOR * bytes.len(),
+        "migrating and loading {} bytes needed a peak of {peak} bytes, {:.3} times the file",
         bytes.len(),
         peak as f64 / bytes.len() as f64
     );

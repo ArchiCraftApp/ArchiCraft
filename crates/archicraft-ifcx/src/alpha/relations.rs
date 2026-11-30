@@ -42,7 +42,7 @@ pub fn present(project: &Project) -> bool {
 
 /// True if a node of `file` carries the attribute: what [`present`] is for
 /// a project, for a migrated file that declares its schemas again (IFX-062).
-pub(crate) fn present_in(file: &IfcxFile) -> bool {
+pub(crate) fn present_in<A>(file: &IfcxFile<A>) -> bool {
     file.data.iter().any(|node| node.attributes.contains_key(ATTRIBUTE))
 }
 
