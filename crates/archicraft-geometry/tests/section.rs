@@ -1,6 +1,7 @@
-//! Cross-sections of the parametric standard profiles (PRF-005): closed
-//! polygons with holes, curved edges tessellated by the IFX-034 rule and
-//! smooth vertices marked for IFX-038.
+//! Cross-sections of the parametric standard profiles (PRF-005) and of
+//! custom profiles (PRF-004): closed polygons with holes, curved edges
+//! tessellated by the IFX-034 rule and smooth vertices marked for IFX-038,
+//! with the nine anchor points of a member's section (COL-001).
 
 #![allow(clippy::unwrap_used)]
 
@@ -13,12 +14,12 @@ use archicraft_geometry::section::{
 use archicraft_model::glam::DVec2;
 use archicraft_model::message::Arg;
 use archicraft_model::outline::Ring;
-use archicraft_model::profile::{ParametricShape, Profile, ProfileDimension, ProfileRegion};
+use archicraft_model::profile::{ParametricShape, Profile, ProfileDimension, ProfileRegion, ProfileShape};
 use archicraft_model::project::{ProjectSettings, Tessellation};
 use archicraft_model::validate::{
-    MAX_CHORD_DEVIATION, MAX_PROFILE_DIMENSION, MAX_SEGMENT_ANGLE_DEG, MIN_CHORD_DEVIATION, MIN_EDGE_LENGTH,
-    MIN_PROFILE_DIMENSION, MIN_SEGMENT_ANGLE_DEG, check_parametric_shape, clean_ring, validate_ring,
-    validate_slab_polygon,
+    MAX_CHORD_DEVIATION, MAX_PROFILE_DIMENSION, MAX_PROFILE_REGIONS, MAX_SEGMENT_ANGLE_DEG, MAX_SLAB_POINTS,
+    MIN_CHORD_DEVIATION, MIN_EDGE_LENGTH, MIN_PROFILE_DIMENSION, MIN_SEGMENT_ANGLE_DEG, check_parametric_shape,
+    clean_ring, validate_profile_rings, validate_ring, validate_slab_polygon,
 };
 use archicraft_model::{MaterialId, Message};
 
@@ -986,8 +987,8 @@ fn a_parametric_section_is_one_body_region() {
     }
 }
 
-/// PRF-005, EDT-018: a shape the validation rejects has no section, and the error
-/// carries the validation's message.
+/// PRF-005, EDT-018: a shape the validation rejects has no section, and the
+/// error carries the validation's message.
 #[test]
 fn an_invalid_shape_has_no_section() {
     let shape = ParametricShape::IShape {
@@ -1097,7 +1098,7 @@ fn a_profile_section_is_its_shape_or_its_regions() {
     let (first, second) = (MaterialId::new(), MaterialId::new());
     let profile = two_regions(first, second);
     let section = sections_of(&profile);
-    let archicraft_model::profile::ProfileShape::Custom { regions } = &profile.shape else {
+    let ProfileShape::Custom { regions } = &profile.shape else {
         unreachable!()
     };
     assert_eq!(section.regions.len(), 2);
@@ -1166,6 +1167,50 @@ fn custom_regions_are_checked_and_normalised() {
     let section = sections_of(&reversed);
     assert_valid(&section, "reversed");
     assert!(relative(section.area(), 0.03) < 1e-12);
+}
+
+/// PRF-004: a custom profile over the region or the total point limit has
+/// no section, and the error carries the message the profile validation
+/// gives, even where every region on its own is a valid polygon.
+#[test]
+fn custom_sections_share_the_profile_region_limits() {
+    let region = |corner: DVec2, points: usize| {
+        // A square with `points` points, the extra ones on its bottom edge.
+        let side = 0.2;
+        let mut outer: Vec<DVec2> = (0..points - 3)
+            .map(|i| corner + v(side * i as f64 / (points - 3) as f64, 0.0))
+            .collect();
+        outer.extend([corner + v(side, 0.0), corner + v(side, side), corner + v(0.0, side)]);
+        ProfileRegion {
+            outer,
+            holes: Vec::new(),
+            material: MaterialId::new(),
+        }
+    };
+    // Two regions of 5,001 points each: each a valid polygon, together one
+    // point over the limit.
+    let half = MAX_SLAB_POINTS / 2 + 1;
+    let too_many_points = vec![region(v(0.0, 0.0), half), region(v(0.3, 0.0), half)];
+    for r in &too_many_points {
+        validate_slab_polygon(&r.outer, &r.holes).unwrap();
+    }
+    let too_many_regions: Vec<_> = (0..=MAX_PROFILE_REGIONS)
+        .map(|i| region(v(0.3 * i as f64, 0.0), 4))
+        .collect();
+    for (regions, key) in [
+        (too_many_points, "model-error-profile-points"),
+        (too_many_regions, "model-error-profile-regions"),
+    ] {
+        let expected = validate_profile_rings(&regions).unwrap_err();
+        assert_eq!(expected.key(), key);
+        let profile = Profile::custom("Over the limit", regions);
+        let section = profile_section(&profile, &defaults());
+        assert!(
+            matches!(&section, Err(GeometryError::InvalidPolygon(m)) if *m == expected),
+            "{key}: {:?}",
+            section.err()
+        );
+    }
 }
 
 /// PRF-004, PRF-005: the section spans the profile's bounding box, for

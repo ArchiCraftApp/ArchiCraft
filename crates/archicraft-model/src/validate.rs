@@ -570,39 +570,10 @@ pub fn check_parametric_shape(shape: &ParametricShape) -> Result<(), Message> {
     }
 }
 
-/// The regions of a custom profile, each validated by
-/// [`validate_slab_polygon`], checked for their size together and against
-/// each other (PRF-004).
+/// The regions of a custom profile, checked by [`validate_profile_rings`]
+/// and then for their size together and against each other (PRF-004).
 fn validate_profile_regions(regions: &[ProfileRegion]) -> Result<Vec<ProfileRegion>, Message> {
-    if regions.is_empty() {
-        return Err(Message::new("model-error-profile-no-regions"));
-    }
-    if regions.len() > MAX_PROFILE_REGIONS {
-        return Err(Message::new("model-error-profile-regions").count("max", MAX_PROFILE_REGIONS));
-    }
-    let points: usize = regions
-        .iter()
-        .map(|r| r.outer.len() + r.holes.iter().map(Vec::len).sum::<usize>())
-        .sum();
-    if points > MAX_SLAB_POINTS {
-        return Err(Message::new("model-error-profile-points").count("max", MAX_SLAB_POINTS));
-    }
-    let regions = regions
-        .iter()
-        .enumerate()
-        .map(|(i, region)| {
-            let (outer, holes) = validate_slab_polygon(&region.outer, &region.holes).map_err(|e| {
-                Message::new("model-error-profile-region")
-                    .count("number", i + 1)
-                    .nested("reason", e)
-            })?;
-            Ok(ProfileRegion {
-                outer,
-                holes,
-                material: region.material,
-            })
-        })
-        .collect::<Result<Vec<_>, Message>>()?;
+    let regions = validate_profile_rings(regions)?;
     // Holes lie in their outer rings, and a region has at least one point.
     let (min, max) = point_bounds(regions.iter().flat_map(|r| r.outer.iter().copied())).unwrap_or_default();
     if (max - min).max_element() > MAX_PROFILE_DIMENSION {
@@ -637,6 +608,44 @@ fn validate_profile_regions(regions: &[ProfileRegion]) -> Result<Vec<ProfileRegi
             Err(Message::new("model-error-profile-crossings").count("max", MAX_PROFILE_CROSSINGS))
         }
     }
+}
+
+/// The first checks [`validate_profile`] makes on the regions of a custom
+/// profile (PRF-004), shared with the profile sections of the geometry
+/// crate: one to [`MAX_PROFILE_REGIONS`] regions, at most
+/// [`MAX_SLAB_POINTS`] points in all, and each region a valid polygon with
+/// holes ([`validate_slab_polygon`]), normalised. The size, the position
+/// and the overlap of the regions are left to [`validate_profile`].
+pub fn validate_profile_rings(regions: &[ProfileRegion]) -> Result<Vec<ProfileRegion>, Message> {
+    if regions.is_empty() {
+        return Err(Message::new("model-error-profile-no-regions"));
+    }
+    if regions.len() > MAX_PROFILE_REGIONS {
+        return Err(Message::new("model-error-profile-regions").count("max", MAX_PROFILE_REGIONS));
+    }
+    let points: usize = regions
+        .iter()
+        .map(|r| r.outer.len() + r.holes.iter().map(Vec::len).sum::<usize>())
+        .sum();
+    if points > MAX_SLAB_POINTS {
+        return Err(Message::new("model-error-profile-points").count("max", MAX_SLAB_POINTS));
+    }
+    regions
+        .iter()
+        .enumerate()
+        .map(|(i, region)| {
+            let (outer, holes) = validate_slab_polygon(&region.outer, &region.holes).map_err(|e| {
+                Message::new("model-error-profile-region")
+                    .count("number", i + 1)
+                    .nested("reason", e)
+            })?;
+            Ok(ProfileRegion {
+                outer,
+                holes,
+                material: region.material,
+            })
+        })
+        .collect()
 }
 
 /// Valid `regions`, whose points lie right of and above `origin`, on the
