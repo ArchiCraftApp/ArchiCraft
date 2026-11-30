@@ -29,11 +29,13 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use archicraft_model::MaterialId;
 use archicraft_model::outline::Ring;
 use archicraft_model::profile::{ParametricShape, Profile, ProfileRegion, ProfileShape};
 use archicraft_model::project::Tessellation;
-use archicraft_model::validate::{MIN_EDGE_LENGTH, check_parametric_shape, validate_slab_polygon};
-use archicraft_model::{MaterialId, Message};
+use archicraft_model::validate::{
+    MIN_EDGE_LENGTH, check_parametric_shape, validate_profile_rings, validate_slab_polygon,
+};
 use glam::DVec2;
 
 use crate::GeometryError;
@@ -235,13 +237,14 @@ impl Section {
 /// material. A custom profile has one region per profile region, in order,
 /// with its material and holes, every vertex hard (custom profiles have no
 /// arcs yet), and the role [`BODY_ROLE`] when it is the only region,
-/// otherwise `Region_1`, `Region_2`, ... Each region is checked and
-/// normalised as [`validate_profile`] does, outer loops counter-clockwise
-/// and holes clockwise, so a validated profile's rings are taken as they
-/// are; a profile without regions or with a region that is no valid
+/// otherwise `Region_1`, `Region_2`, ... The regions are checked and
+/// normalised by [`validate_profile_rings`], as [`validate_profile`] does,
+/// outer loops counter-clockwise and holes clockwise, so a validated
+/// profile's rings are taken as they are; a profile without regions, over
+/// the region or the total point limit or with a region that is no valid
 /// polygon with holes has no section, and the error carries the message
-/// [`validate_profile`] gives. Whether regions overlap is left to
-/// [`validate_profile`].
+/// [`validate_profile`] gives. The size, the position and the overlap of
+/// the regions are left to [`validate_profile`].
 ///
 /// [`validate_profile`]: archicraft_model::validate::validate_profile
 pub fn profile_section(profile: &Profile, tessellation: &Tessellation) -> Result<Section, GeometryError> {
@@ -253,31 +256,18 @@ pub fn profile_section(profile: &Profile, tessellation: &Tessellation) -> Result
 
 /// The section of the regions of a custom profile, see [`profile_section`].
 fn custom_section(regions: &[ProfileRegion]) -> Result<Section, GeometryError> {
-    if regions.is_empty() {
-        return Err(GeometryError::InvalidPolygon(Message::new(
-            "model-error-profile-no-regions",
-        )));
-    }
+    let regions = validate_profile_rings(regions).map_err(GeometryError::InvalidPolygon)?;
     let count = regions.len();
     let regions = regions
-        .iter()
+        .into_iter()
         .enumerate()
-        .map(|(i, region)| {
-            let (outer, holes) = validate_slab_polygon(&region.outer, &region.holes).map_err(|e| {
-                GeometryError::InvalidPolygon(
-                    Message::new("model-error-profile-region")
-                        .count("number", i + 1)
-                        .nested("reason", e),
-                )
-            })?;
-            Ok(SectionRegion {
-                outer: SectionLoop::hard(outer),
-                holes: holes.into_iter().map(SectionLoop::hard).collect(),
-                material: region.material,
-                role: region_role(i, count),
-            })
+        .map(|(i, region)| SectionRegion {
+            outer: SectionLoop::hard(region.outer),
+            holes: region.holes.into_iter().map(SectionLoop::hard).collect(),
+            material: region.material,
+            role: region_role(i, count),
         })
-        .collect::<Result<Vec<_>, GeometryError>>()?;
+        .collect();
     Ok(Section { regions })
 }
 
