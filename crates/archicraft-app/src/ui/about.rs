@@ -1,9 +1,13 @@
 //! The content of the About window (archicraft-pb3f2): the app icon, the
 //! name with the version and the release stage, what ArchiCraft is, the
 //! copyright, the website and the licence notice. Its text comes from the
-//! message catalogue (NFR-L10N-001).
+//! message catalogue (NFR-L10N-001). Below the notice, a button opens the
+//! notices of the components the program contains (archicraft-vczo.2).
 
-use egui::{Color32, ColorImage, Context, Image, RichText, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{
+    Color32, ColorImage, Context, Image, Label, RichText, ScrollArea, TextStyle, TextureHandle, TextureOptions, Ui,
+    Vec2,
+};
 
 use crate::tr;
 
@@ -20,6 +24,100 @@ pub const WIDTH: f32 = 440.0;
 pub const ICON_SIZE: f32 = 128.0;
 /// The space above the icon and around the licence notice, in points.
 const PARAGRAPH: f32 = 16.0;
+
+/// THIRD-PARTY.md, the notices of every component the program contains
+/// (archicraft-vczo.1), embedded at build time so that every copy of the
+/// program shows the notices of the build it is, also without the package
+/// around it. The document stays English; only the window around it is
+/// translated.
+pub const NOTICES: &str = include_str!("../../../../THIRD-PARTY.md");
+/// The default size of the Third-party licences window, in points: about
+/// 90 columns of monospace text.
+pub const NOTICES_SIZE: [f32; 2] = [680.0, 520.0];
+/// The fewest columns a row of the notices is wrapped to, however narrow
+/// the window.
+const MIN_COLUMNS: usize = 20;
+
+/// The rows of [`NOTICES`] wrapped to the width of the Third-party licences
+/// window, kept between frames and wrapped again only when the number of
+/// columns changes.
+#[derive(Debug, Default)]
+pub struct Notices {
+    columns: usize,
+    rows: Vec<&'static str>,
+}
+
+impl Notices {
+    /// The rows of the notices, at most `columns` characters each.
+    fn rows(&mut self, columns: usize) -> &[&'static str] {
+        if self.columns != columns || self.rows.is_empty() {
+            self.rows = wrap(NOTICES, columns);
+            self.columns = columns;
+        }
+        &self.rows
+    }
+}
+
+/// `text` as rows of at most `columns` characters: every line of it, broken
+/// after the last space that keeps a row within `columns` (the spaces at the
+/// break are dropped), or after `columns` characters when a row has no such
+/// space. An empty line stays an empty row.
+fn wrap(text: &str, columns: usize) -> Vec<&str> {
+    let columns = columns.max(1);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut rest = line;
+        loop {
+            let Some((end, _)) = rest.char_indices().nth(columns) else {
+                rows.push(rest);
+                break;
+            };
+            let space = if rest[end..].starts_with(' ') {
+                Some(end)
+            } else {
+                rest[..end].rfind(' ').filter(|&at| !rest[..at].trim_end().is_empty())
+            };
+            let (row, next) = match space {
+                Some(at) => (rest[..at].trim_end(), rest[at..].trim_start_matches(' ')),
+                None => (&rest[..end], &rest[end..]),
+            };
+            rows.push(row);
+            if next.is_empty() {
+                break;
+            }
+            rest = next;
+        }
+    }
+    rows
+}
+
+/// The content of the Third-party licences window: [`NOTICES`] in
+/// monospace, wrapped to the window's width, in a scroll area.
+///
+/// The text has about 10,000 lines (570 kB). A label or a read-only
+/// `TextEdit` with all of it would hash, tessellate and (with a screen
+/// reader) describe the whole text every frame. Instead the rows are
+/// wrapped by character count once per window width ([`Notices`]), and
+/// `ScrollArea::show_rows` lays out and paints only the rows in view, each
+/// a one-row label, so a frame costs the same at any scroll position.
+pub fn notices(ui: &mut Ui, notices: &mut Notices) {
+    let font = TextStyle::Monospace.resolve(ui.style());
+    let (row_height, char_width) = ui.fonts_mut(|fonts| (fonts.row_height(&font), fonts.glyph_width(&font, '0')));
+    let scroll = &ui.spacing().scroll;
+    let width = ui.available_width() - scroll.bar_width - scroll.bar_outer_margin;
+    let columns = ((width / char_width.max(1.0)).floor() as usize).max(MIN_COLUMNS);
+    let rows = notices.rows(columns);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .show_rows(ui, row_height, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                // Truncated, not wrapped: a row that a wide glyph pushes
+                // over the edge must not make the window wider.
+                ui.add(Label::new(RichText::new(*row).monospace()).truncate());
+            }
+        });
+}
 
 /// The app icon as a texture with as many pixels as it covers on screen,
 /// made for one pixels-per-point value.
@@ -151,7 +249,10 @@ pub fn version_text(version: &str) -> String {
 /// CC BY 4.0 notice names (section 3(a)(1): the licence and its URI, the
 /// disclaimer of warranties, a link to the material); last, dimmed, the
 /// file format written and the privacy note (NFR-SEC-001, NFR-SEC-002).
-pub fn contents(ui: &mut Ui, icon: Option<&TextureHandle>) {
+/// The Third-party licences button below the notice sets `third_party`,
+/// which opens the window with [`NOTICES`] (archicraft-vczo.2); it returns
+/// whether it was clicked.
+pub fn contents(ui: &mut Ui, icon: Option<&TextureHandle>, third_party: &mut bool) -> bool {
     ui.vertical_centered(|ui| {
         ui.add_space(PARAGRAPH);
         if let Some(texture) = icon {
@@ -170,16 +271,70 @@ pub fn contents(ui: &mut Ui, icon: Option<&TextureHandle>) {
         ui.hyperlink(LICENCE);
         ui.label(tr!("dlg-about-warranty"));
         ui.hyperlink_to(tr!("dlg-about-source", url = SOURCE), SOURCE);
+        let clicked = ui.button(tr!("dlg-about-third-party")).clicked();
+        *third_party |= clicked;
         ui.add_space(PARAGRAPH);
         let format = tr!("dlg-about-format", version = archicraft_ifcx::WRITTEN_VERSION);
         ui.label(RichText::new(format).weak());
         ui.label(RichText::new(tr!("dlg-about-privacy")).weak());
-    });
+        clicked
+    })
+    .inner
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// archicraft-vczo.2: the window shows THIRD-PARTY.md as it is in the
+    /// repository the program was built from.
+    #[test]
+    fn the_notices_are_third_party_md() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../THIRD-PARTY.md");
+        let file = std::fs::read_to_string(path).unwrap();
+        assert_eq!(NOTICES, file);
+        assert!(NOTICES.starts_with("# Third-party licences\n"));
+    }
+
+    #[test]
+    fn wrap_breaks_long_lines_at_spaces() {
+        assert_eq!(wrap("", 10), Vec::<&str>::new());
+        assert_eq!(wrap("a\n\nb", 10), ["a", "", "b"]);
+        assert_eq!(wrap("one two three four", 9), ["one two", "three", "four"]);
+        // A space right after a full row breaks there.
+        assert_eq!(wrap("abc def", 3), ["abc", "def"]);
+        // Spaces at a break are dropped, also several.
+        assert_eq!(wrap("abc   def", 4), ["abc", "def"]);
+        // A word longer than a row is cut.
+        assert_eq!(wrap("abcdefgh ij", 3), ["abc", "def", "gh", "ij"]);
+        // Indentation is not a place to break.
+        assert_eq!(wrap("    abcdefgh", 6), ["    ab", "cdefgh"]);
+        // Columns count characters, not bytes.
+        assert_eq!(wrap("© © ©", 3), ["© ©", "©"]);
+        assert_eq!(wrap("äöüäöü", 4), ["äöüä", "öü"]);
+    }
+
+    /// Every row of the notices fits the columns, and the rows hold every
+    /// character of the text but the spaces at the breaks, in order.
+    #[test]
+    fn wrapped_notices_keep_the_text() {
+        let visible = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        for columns in [20, 80, 130] {
+            let rows = wrap(NOTICES, columns);
+            assert!(rows.iter().all(|row| row.chars().count() <= columns));
+            assert!(visible(&rows.concat()) == visible(NOTICES), "{columns}");
+        }
+    }
+
+    /// The rows are wrapped again only when the columns change.
+    #[test]
+    fn notices_rows_are_kept_per_width() {
+        let mut notices = Notices::default();
+        let first = notices.rows(80).as_ptr();
+        assert_eq!(notices.rows(80).as_ptr(), first);
+        let narrow = notices.rows(40).len();
+        assert!(narrow > wrap(NOTICES, 80).len());
+    }
 
     #[test]
     fn version_text_drops_a_zero_patch() {

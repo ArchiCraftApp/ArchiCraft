@@ -3000,6 +3000,7 @@ fn about_window_shows_icon_version_copyright_website_and_licence() {
         "To the extent possible, ArchiCraft is provided as is and as available, without warranties of any kind \
          (section 5 of the licence).",
         ABOUT_LINKS[2].0,
+        "Third-party licences",
         format.as_str(),
         "Works offline. Sends no data anywhere; crash reports stay on this computer.",
     ];
@@ -3038,6 +3039,79 @@ fn about_window_shows_icon_version_copyright_website_and_licence() {
     let line_gap = rects[4].top() - rects[3].bottom();
     let gap = rects[5].top() - rects[4].bottom();
     assert!(gap >= line_gap + 12.0, "gap {gap}, line gap {line_gap}");
+}
+
+/// THIRD-PARTY.md, the notices of the components the binaries contain
+/// (archicraft-vczo.1), as the Third-party licences window shows it.
+const THIRD_PARTY: &str = include_str!("../../../THIRD-PARTY.md");
+
+/// The Third-party licences window, found by its title.
+fn third_party_window(harness: &Harness<'static, ArchiCraftApp>) -> egui::Rect {
+    harness
+        .get_by_role_and_label(Role::Window, "Third-party licences")
+        .rect()
+}
+
+/// archicraft-vczo.2: Help ▸ About ▸ Third-party licences opens a window
+/// with THIRD-PARTY.md. It starts at the file's first heading; the window
+/// holds only the rows in view (not the whole text every frame), and a line
+/// near the end of the file comes into view by scrolling, while the heading
+/// leaves it.
+#[test]
+fn about_window_opens_the_third_party_licences() {
+    let mut harness = harness("about-third-party");
+    open_about(&mut harness, &Rc::new(Localizer::english()));
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Window, "Third-party licences")
+            .is_none()
+    );
+    harness
+        .get_by_role_and_label(Role::Button, "Third-party licences")
+        .click();
+    harness.run_steps(4);
+    let window = third_party_window(&harness);
+    let heading = THIRD_PARTY.lines().next().unwrap();
+    assert_eq!(heading, "# Third-party licences");
+    let first = harness.get_by_label(heading).rect();
+    assert!(window.contains_rect(first), "{first:?} not in {window:?}");
+    // A short line near the end, so it is one row of the window.
+    let later = THIRD_PARTY
+        .lines()
+        .rev()
+        .find(|line| line.len() > 20 && line.len() < 60 && THIRD_PARTY.matches(*line).count() == 1)
+        .unwrap();
+    assert!(
+        harness.query_all_by_label(later).next().is_none(),
+        "{later} shown at once"
+    );
+    // Only the rows in view are in the window, not the file's 10,000 lines.
+    let rows = harness
+        .query_all_by_role(Role::Label)
+        .filter(|row| window.contains_rect(row.rect()))
+        .count();
+    assert!((10..200).contains(&rows), "{rows} rows");
+
+    harness.hover_at(window.center());
+    harness.run_steps(1);
+    for _ in 0..200 {
+        if harness.query_all_by_label(later).next().is_some() {
+            break;
+        }
+        harness.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Page,
+            delta: egui::vec2(0.0, -10.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(2);
+    }
+    let reached = harness.get_by_label(later).rect();
+    assert!(window.contains_rect(reached), "{later}: {reached:?} not in {window:?}");
+    assert!(
+        harness.query_all_by_label(heading).next().is_none(),
+        "the heading is still shown"
+    );
 }
 
 /// Each link of the About window asks the platform to open its URL, which
@@ -3112,6 +3186,7 @@ fn about_window_follows_the_pseudo_locale() {
          (section 5 of the licence)."
             .to_owned(),
         ABOUT_LINKS[2].0.to_owned(),
+        "Third-party licences".to_owned(),
         format!("Writes {} files.", archicraft_ifcx::WRITTEN_VERSION),
         "Works offline. Sends no data anywhere; crash reports stay on this computer.".to_owned(),
     ] {
@@ -3120,6 +3195,21 @@ fn about_window_follows_the_pseudo_locale() {
     for (text, _) in &ABOUT_LINKS[..2] {
         assert_present(&harness, text);
     }
+    // The Third-party licences button and window title come from the
+    // catalogue; the document itself stays English (archicraft-vczo.2).
+    let third_party = i18n::with(Rc::clone(&pseudo), || tr!("dlg-about-third-party"));
+    assert_eq!(third_party, "⟦Thírd-pártý lícéncés⟧");
+    harness.get_by_role_and_label(Role::Button, &third_party).click();
+    harness.run_steps(4);
+    let title = i18n::with(Rc::clone(&pseudo), || tr!("dlg-third-party-title"));
+    assert_eq!(title, third_party);
+    harness.get_by_role_and_label(Role::Window, &title);
+    assert!(
+        harness
+            .query_by_role_and_label(Role::Window, "Third-party licences")
+            .is_none()
+    );
+    assert_present(&harness, "# Third-party licences");
 }
 
 /// NFR-L10N-001: with the en-XA pseudo-locale installed, the plan tab title
