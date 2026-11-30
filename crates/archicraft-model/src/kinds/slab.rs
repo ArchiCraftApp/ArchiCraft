@@ -10,6 +10,7 @@ use crate::ids::{MaterialId, StoreyId};
 use crate::message::Message;
 use crate::outline::Outline;
 use crate::project::{DefaultsSlot, Project};
+use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
 use crate::transform::{PlanTransform, TransformError};
@@ -187,6 +188,7 @@ impl Kind for Slab {
         construction: true,
         template_defaults: Some(template_defaults),
         fields: FIELDS,
+        part_roles: &[],
     };
 
     type Part = SlabPart;
@@ -234,5 +236,28 @@ impl Kind for Slab {
     /// The outline's area net of the holes (MEA-003, SLB-003).
     fn plan_measure(&self) -> Option<PlanMeasure> {
         Some(PlanMeasure::Area(self.outline.area()))
+    }
+
+    /// The nodes and edges of the outline and every hole (SEL-008), in
+    /// [`Outline::part_refs`] order: ring 0 first, then the holes, each
+    /// ring's nodes before its edges.
+    fn part_refs(&self) -> Vec<PartRef> {
+        self.outline.part_refs()
+    }
+
+    fn validate_part(&self, part: &PartRef) -> bool {
+        self.outline.has_part(part)
+    }
+
+    fn part_label(&self, part: &PartRef) -> Option<Message> {
+        self.outline.part_label(part)
+    }
+
+    fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {
+        self.outline.part_anchor(part)
+    }
+
+    fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
+        self.outline.part_outline(part)
     }
 }

@@ -121,6 +121,7 @@ impl Kind for Note {
         construction: false,
         template_defaults: None,
         fields: FIELDS,
+        part_roles: &[],
     };
 
     type Part = NoPart;

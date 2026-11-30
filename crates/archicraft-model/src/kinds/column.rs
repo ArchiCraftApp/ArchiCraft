@@ -547,6 +547,7 @@ impl Kind for Column {
         construction: true,
         template_defaults: Some(template_defaults),
         fields: FIELDS,
+        part_roles: &[],
     };
 
     type Part = NoPart;

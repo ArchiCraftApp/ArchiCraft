@@ -11,6 +11,7 @@ use crate::fields::{self, FieldSpec, FieldType, FieldValue, Section};
 use crate::ids::{MaterialId, StoreyId};
 use crate::message::Message;
 use crate::project::{DefaultsSlot, Project};
+use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
 use crate::transform::{PlanTransform, TransformError};
@@ -108,6 +109,23 @@ impl From<WallPart> for KindPart {
     }
 }
 
+/// One skin of a wall: a band along the reference line through the wall's
+/// whole length (SEL-008). Skins are numbered from the exterior face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkinBand {
+    /// Distance of the band's exterior side from the wall's exterior face,
+    /// towards the interior face.
+    pub offset: f64,
+    pub thickness: f64,
+    pub material: MaterialId,
+}
+
+/// The wall's start as a selectable part (SEL-008).
+const START: PartRef = PartRef::Node { ring: 0, index: 0 };
+
+/// The wall's end as a selectable part (SEL-008).
+const END: PartRef = PartRef::Node { ring: 0, index: 1 };
+
 /// A straight wall (WAL-001, WAL-003).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wall {
@@ -128,6 +146,42 @@ impl Wall {
 
     pub fn direction(&self) -> DVec2 {
         (self.end - self.start).normalize_or_zero()
+    }
+
+    /// The wall's skins from the exterior face (SEL-008): one band through
+    /// the whole thickness, of the wall's material, as long as walls have no
+    /// layer structure; a layer structure fills it with its layers without
+    /// changing how [`WallPart::Skin`] addresses them.
+    pub fn skin_bands(&self) -> Vec<SkinBand> {
+        vec![SkinBand {
+            offset: 0.0,
+            thickness: self.thickness,
+            material: self.material,
+        }]
+    }
+
+    /// The number of skins, as a [`WallPart::Skin`] index.
+    fn skin_count(&self) -> u16 {
+        u16::try_from(self.skin_bands().len()).unwrap_or(u16::MAX)
+    }
+
+    /// The plan polygon of the skin `part` (SEL-008): its band along the
+    /// unjoined wall, exterior side from start to end, then the interior
+    /// side back. `None` unless `part` is a skin the wall has.
+    fn skin_outline(&self, part: &PartRef) -> Option<[DVec2; 4]> {
+        let PartRef::Kind(KindPart::Wall(WallPart::Skin { index })) = *part else {
+            return None;
+        };
+        let band = *self.skin_bands().get(usize::from(index))?;
+        let normal = self.direction().perp();
+        let (exterior, _) = self.reference_line.face_offsets(self.thickness);
+        let (outer, inner) = (exterior + band.offset, exterior + band.offset + band.thickness);
+        Some([
+            self.start + normal * outer,
+            self.end + normal * outer,
+            self.end + normal * inner,
+            self.start + normal * inner,
+        ])
     }
 
     /// The wall's base offset and top as a [`VerticalLink`] (ELM-006).
@@ -293,6 +347,7 @@ impl Kind for Wall {
         construction: true,
         template_defaults: Some(template_defaults),
         fields: FIELDS,
+        part_roles: &[],
     };
 
     type Part = WallPart;
@@ -368,5 +423,56 @@ impl Kind for Wall {
     /// The length along the reference line (MEA-003).
     fn plan_measure(&self) -> Option<PlanMeasure> {
         Some(PlanMeasure::Length(self.length()))
+    }
+
+    /// The start and end, nodes 0 and 1 of ring 0, then the skins from the
+    /// exterior face ([`Wall::skin_bands`]) (SEL-008).
+    fn part_refs(&self) -> Vec<PartRef> {
+        let skins = (0..self.skin_count()).map(|index| PartRef::Kind(WallPart::Skin { index }.into()));
+        [START, END].into_iter().chain(skins).collect()
+    }
+
+    fn validate_part(&self, part: &PartRef) -> bool {
+        match *part {
+            START | END => true,
+            PartRef::Kind(KindPart::Wall(WallPart::Skin { index })) => index < self.skin_count(),
+            _ => false,
+        }
+    }
+
+    /// "Node 1" and "Node 2" for the ends, as the nodes of an outline are
+    /// named, and "Skin 1", "Skin 2", … from the exterior face.
+    fn part_label(&self, part: &PartRef) -> Option<Message> {
+        match *part {
+            START => Some(Message::new("model-part-node").count("index", 1)),
+            END => Some(Message::new("model-part-node").count("index", 2)),
+            PartRef::Kind(KindPart::Wall(WallPart::Skin { index })) if index < self.skin_count() => {
+                Some(Message::new("model-part-skin").count("index", usize::from(index) + 1))
+            }
+            _ => None,
+        }
+    }
+
+    /// An end's point; the middle of a skin's band.
+    fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {
+        match *part {
+            START => Some(self.start),
+            END => Some(self.end),
+            _ => {
+                let band = self.skin_outline(part)?;
+                Some(band.iter().sum::<DVec2>() / 4.0)
+            }
+        }
+    }
+
+    /// An end's point; a skin's band along the unjoined wall, from the start
+    /// on its exterior side to the end, then back on its interior side, as
+    /// the geometry's wall footprint runs.
+    fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
+        match *part {
+            START => Some(vec![self.start]),
+            END => Some(vec![self.end]),
+            _ => self.skin_outline(part).map(Vec::from),
+        }
     }
 }

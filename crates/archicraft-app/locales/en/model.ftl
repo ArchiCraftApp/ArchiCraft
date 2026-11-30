@@ -101,6 +101,23 @@ model-kind-test-annotation-noun = { $count ->
        *[other] test annotations
     }
 
+## Selectable parts of elements (SEL-008), named in edit mode. Every number
+## counts from 1: $index the node, edge, skin, segment, face, vertex or step,
+## $hole the hole of an outline, $role a segment's part role, $column and
+## $row a curtain-wall grid position, $flight a stair flight.
+model-part-node = Node { $index }
+model-part-hole-node = Node { $index } of hole { $hole }
+model-part-edge = Edge { $index }
+model-part-hole-edge = Edge { $index } of hole { $hole }
+model-part-skin = Skin { $index }
+model-part-segment = Segment { $index }, role { $role }
+model-part-face = Face { $index }
+model-part-solid-edge = Edge { $index }
+model-part-vertex = Vertex { $index }
+model-part-frame = Frame in column { $column }, row { $row }
+model-part-panel = Panel in column { $column }, row { $row }
+model-part-step = Step { $index } of flight { $flight }
+
 ## Command errors (CommandError::message), shown in the status line after
 ## the command label. Lengths ($min, $max) are formatted in the project
 ## length unit with its symbol, angles in the project angle unit; $name,

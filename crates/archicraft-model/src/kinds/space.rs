@@ -200,6 +200,7 @@ impl Kind for Space {
         construction: false,
         template_defaults: Some(template_defaults),
         fields: FIELDS,
+        part_roles: &[],
     };
 
     type Part = NoPart;
