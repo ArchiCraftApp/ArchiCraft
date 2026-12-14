@@ -10,6 +10,7 @@ pub mod logging;
 #[cfg(feature = "perf")]
 pub mod perf;
 pub mod persistence;
+pub mod region;
 pub mod tools;
 pub mod ui;
 pub mod views;
