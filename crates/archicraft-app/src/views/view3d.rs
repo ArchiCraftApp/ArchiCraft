@@ -8,8 +8,9 @@ use eframe::egui_wgpu;
 use egui::{Align2, Color32, CursorIcon, Event, FontId, PointerButton, Pos2, Rect, Sense, Ui};
 
 use super::camera::{Camera3d, MAX_DISTANCE, MIN_DISTANCE};
+use super::handles::{Handle, handle_shapes, selection_handles};
 use super::plan::{modifiers, transfer_cursor, transfer_glyph, transfer_tooltip};
-use super::render3d::{DisplayMode, Renderer3d, Viewport, build_scene};
+use super::render3d::{DisplayMode, Renderer3d, SELECTION_COLOR, Viewport, build_scene};
 use super::transfer;
 use crate::commands::view_keys;
 use crate::workspace::{Consumer, Pane, Request, SceneKey, Workspace};
@@ -26,6 +27,9 @@ pub struct View3dState {
     fit_distance: f64,
     viewport: Option<Viewport>,
     last_rect: Rect,
+    /// The handles of the selected elements drawn last frame and their
+    /// screen points (ELM-013, SEL-008).
+    pub last_handles: Vec<(Handle, Pos2)>,
 }
 
 impl View3dState {
@@ -39,6 +43,7 @@ impl View3dState {
             fitted: false,
             viewport: None,
             last_rect: Rect::NOTHING,
+            last_handles: Vec::new(),
         }
     }
 
@@ -150,6 +155,45 @@ pub fn pick(
     }
     let [construction, other] = best;
     construction.or(other).map(|(t, id)| (id, origin + dir * t))
+}
+
+/// The handles of the selected elements the 3D view `pane` shows (ELM-013,
+/// SEL-008) and their screen points in `rect` through `camera`: each node
+/// anchor at the element's base, the bottom of its body, or its storey's
+/// elevation for an element without one. Handles behind the eye are left
+/// out.
+pub fn handles_on_screen(
+    ws: &Workspace,
+    pane: Pane,
+    geometry: &ModelGeometry,
+    camera: &Camera3d,
+    rect: Rect,
+) -> Vec<(Handle, Pos2)> {
+    let project = &ws.doc.project;
+    let shown = ws
+        .selection
+        .elements()
+        .into_iter()
+        .filter(|id| project.element(*id).is_some_and(|e| ws.is_selectable(e, pane)));
+    let base = |id: ElementId| {
+        let element = project.element(id)?;
+        let storey = project.storeys.get(element.storey)?.elevation;
+        let bottom = geometry.get(id).and_then(|g| g.bounds()).map_or(0.0, |(lo, _)| lo.z);
+        Some(storey + bottom)
+    };
+    selection_handles(project, shown)
+        .into_iter()
+        .filter_map(|handle| {
+            let at = camera.to_screen(rect, handle.at.extend(base(handle.element)?))?;
+            Some((handle, at))
+        })
+        .collect()
+}
+
+/// The selection colour of the 3D views as an egui colour.
+fn selection_color() -> Color32 {
+    let [r, g, b, _] = SELECTION_COLOR.map(|c| (c * 255.0).round() as u8);
+    Color32::from_rgb(r, g, b)
 }
 
 /// What a click or hover in the 3D view `view` picks under a ray: the
@@ -357,6 +401,11 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, view: ViewId, render_state: Option<&e
                 ui.visuals().weak_text_color(),
             );
         }
+    }
+    // The handles of the selection over the image (ELM-013).
+    state.last_handles = handles_on_screen(ws, pane, &geometry, &state.camera, rect);
+    for (handle, at) in &state.last_handles {
+        painter.extend(handle_shapes(*at, handle.style, selection_color()));
     }
     if let Some(mode) = transfer_mode
         && let Some(p) = response.hover_pos()

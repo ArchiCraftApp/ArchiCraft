@@ -1771,7 +1771,7 @@
       "status": "partial",
       "remaining_effort": "S",
       "evidence": "",
-      "gap": "No ghosted handles: no element handles exist at all, and a locked selection is outlined like any other (draw_plan, crates/archicraft-app/src/views/plan.rs; archicraft-a7hw). The hover clause is done in plan views: the hover label tells whether the element, its layer (by name) or both cause the lock, from Project::lock_cause (hover_label, crates/archicraft-app/src/views/plan.rs; tests/plan_picking.rs); 3D views show no hover label. Rejecting moves, deletion and parameter changes of locked elements works (plan_update_elements, crates/archicraft-model/src/command.rs).",
+      "gap": "The handles clause is done: selected walls and slabs show a handle at every node in plan and 3D views, filled while editable and hollow, dashed and faded while the element or its layer is locked, and the properties strip names the locked element or the locked layer (selection_handles, crates/archicraft-app/src/views/handles.rs; tests/plan_picking.rs). The hover clause is done in plan views: the hover label tells whether the element, its layer (by name) or both cause the lock, from Project::lock_cause (hover_label, crates/archicraft-app/src/views/plan.rs; tests/plan_picking.rs); 3D views show no hover label. Rejecting moves, deletion and parameter changes of locked elements works (plan_update_elements, crates/archicraft-model/src/command.rs).",
       "depends_on": []
     },
     {

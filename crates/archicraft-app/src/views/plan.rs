@@ -25,6 +25,7 @@ use egui::{
 use super::annotation_draw::{LaidOutText, TextBlock, layout_text, paint};
 use super::area::{AreaInput, AreaShape, AreaStep};
 use super::camera::{Camera2d, ZoomHistory};
+use super::handles::{Handle, handle_shapes, selection_handles};
 use super::transfer::{self, TransferMode};
 use crate::commands::{CommandId, view_keys};
 use crate::document::Document;
@@ -91,6 +92,9 @@ pub struct PlanViewState {
     /// The quads of the selected texts drawn highlighted last frame
     /// (ANN-007, SEL-001).
     pub selected_texts: Vec<[Pos2; 4]>,
+    /// The handles of the selected elements drawn last frame (ELM-013,
+    /// SEL-008); empty above [`MAX_HANDLES`](super::handles::MAX_HANDLES).
+    pub last_handles: Vec<Handle>,
     /// A press in the view committed the open text editor (ANN-007): until
     /// the button is released, the press and its click do nothing else.
     editor_press: bool,
@@ -129,6 +133,7 @@ impl Default for PlanViewState {
             stamps: Vec::new(),
             texts: Vec::new(),
             selected_texts: Vec::new(),
+            last_handles: Vec::new(),
             editor_press: false,
             last_hit: None,
             editor: None,
@@ -796,9 +801,9 @@ fn reference_line(painter: &egui::Painter, a: Pos2, b: Pos2, color: Color32) {
     }
 }
 
-/// Draws the plan with its stamps and texts and the highlights of the
-/// hovered and selected elements; returns the quads of the selected texts
-/// (ANN-007).
+/// Draws the plan with its stamps and texts, the highlights of the hovered
+/// and selected elements and the handles of the selected ones; returns the
+/// quads of the selected texts (ANN-007) and the handles (ELM-013).
 fn draw_plan(
     painter: &egui::Painter,
     rect: Rect,
@@ -807,7 +812,7 @@ fn draw_plan(
     (stamps, texts): (&LaidOutTexts, &LaidOutTexts),
     ws: &Workspace,
     palette: &Palette,
-) -> Vec<[Pos2; 4]> {
+) -> (Vec<[Pos2; 4]>, Vec<Handle>) {
     let project = &ws.doc.project;
     // Spaces below the construction elements: a light tint and a thin
     // boundary (SPC-001).
@@ -888,7 +893,8 @@ fn draw_plan(
         );
     }
     let mut selected_texts = Vec::new();
-    for id in ws.selection.elements().into_iter().filter(|id| shown(*id)) {
+    let selected: Vec<ElementId> = ws.selection.elements().into_iter().filter(|id| shown(*id)).collect();
+    for &id in &selected {
         selected_texts.extend(element_outline(
             painter,
             rect,
@@ -899,11 +905,21 @@ fn draw_plan(
             Stroke::new(HIGHLIGHT_WIDTH, palette.selection),
         ));
     }
+    // The handles over the selection's outlines, for the elements this plan
+    // draws (ELM-013, SEL-008).
+    let handles = selection_handles(project, selected.into_iter().filter(|id| plan.element(*id).is_some()));
+    for handle in &handles {
+        painter.extend(handle_shapes(
+            camera.to_screen(rect, handle.at),
+            handle.style,
+            palette.selection,
+        ));
+    }
     // The user origin next to the project origin (INP-014).
     if ws.frames.user_origin.is_placed() {
         draw_user_origin(painter, rect, camera, ws.frames.user_origin);
     }
-    selected_texts
+    (selected_texts, handles)
 }
 
 /// The glyph of a snap of kind `snap` at its point `p` (INP-008, INP-024):
@@ -1512,7 +1528,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     }
 
     // Drawing.
-    state.selected_texts = draw_plan(
+    (state.selected_texts, state.last_handles) = draw_plan(
         &painter,
         rect,
         &camera,

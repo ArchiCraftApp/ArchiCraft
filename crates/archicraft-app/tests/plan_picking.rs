@@ -2,19 +2,22 @@
 //! the element under the cursor, what locks it and the overlapping
 //! candidates Tab cycles through; clicks select through the candidates, by
 //! bodies, edges and nodes or, with the Select tool's option, by edges and
-//! nodes only.
+//! nodes only. Selected elements show handles at their nodes, in the plan
+//! and in 3D, ghosted while they are locked (ELM-013).
 
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
 use archicraft_app::ArchiCraftApp;
+use archicraft_app::views::handles::HandleStyle;
+use archicraft_app::workspace::{Pane, Request};
 use archicraft_geometry::ModelGeometry;
 use archicraft_ifcx::WriteOptions;
 use archicraft_model::glam::DVec2;
 use archicraft_model::samples::FixtureBuilder;
 use archicraft_model::{ElementId, Project, ReferenceLine};
-use common::{data_dir, harness};
+use common::{close_strip_overflow, data_dir, harness, open_strip_overflow};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -296,4 +299,137 @@ fn clicks_toggle_select_while_drawing_and_clear() {
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(selection(&mut h).is_empty(), "Esc clears");
+}
+
+/// The handles the active plan drew last frame: plan point and style.
+fn plan_handles(h: &mut App) -> Vec<(DVec2, HandleStyle)> {
+    let ws = h.state_mut().workspace();
+    let state = &ws.plan_views[&ws.active_storey];
+    state
+        .last_handles
+        .iter()
+        .map(|handle| (handle.at, handle.style))
+        .collect()
+}
+
+/// ELM-013: a selected wall has a handle at each end, active while it can
+/// be edited; the strip's Locked toggle locks it and its handles turn
+/// ghosted, unlocking makes them active again. A wall on a locked layer is
+/// ghosted too, and the strip names the cause: the locked wall by its name,
+/// the layer by its name.
+#[test]
+fn locked_element_shows_ghost_handles() {
+    let (mut h, ids) = open("handles-lock");
+    let ends = |y: f64| [DVec2::new(0.0, y), DVec2::new(4.0, y)];
+    let with = |points: [DVec2; 2], style| points.map(|p| (p, style)).to_vec();
+    assert!(plan_handles(&mut h).is_empty(), "nothing selected");
+
+    click(&mut h, DVec2::new(2.0, 0.0));
+    assert_eq!(selection(&mut h), [ids.free]);
+    assert_eq!(plan_handles(&mut h), with(ends(0.0), HandleStyle::Active));
+    open_strip_overflow(&mut h);
+    assert!(h.query_by_label_contains("is locked.").is_none());
+
+    h.get_by_label("Locked").click();
+    h.run_steps(2);
+    assert!(h.state_mut().workspace().doc.project.element(ids.free).unwrap().locked);
+    assert_eq!(plan_handles(&mut h), with(ends(0.0), HandleStyle::Ghosted));
+    let free = name(&mut h, ids.free);
+    open_strip_overflow(&mut h);
+    h.get_by_label(&format!("{free} is locked."));
+
+    h.get_by_label("Locked").click();
+    h.run_steps(2);
+    close_strip_overflow(&mut h);
+    assert!(!h.state_mut().workspace().doc.project.element(ids.free).unwrap().locked);
+    assert_eq!(plan_handles(&mut h), with(ends(0.0), HandleStyle::Active));
+
+    click(&mut h, DVec2::new(2.0, 6.0));
+    assert_eq!(selection(&mut h), [ids.on_locked_layer]);
+    assert_eq!(plan_handles(&mut h), with(ends(6.0), HandleStyle::Ghosted));
+    open_strip_overflow(&mut h);
+    h.get_by_label("On locked layer “Structure”.");
+    close_strip_overflow(&mut h);
+
+    // A wall locked itself and on the locked layer names both.
+    click(&mut h, DVec2::new(2.0, 9.0));
+    assert_eq!(selection(&mut h), [ids.both]);
+    assert_eq!(plan_handles(&mut h), with(ends(9.0), HandleStyle::Ghosted));
+    let both = name(&mut h, ids.both);
+    open_strip_overflow(&mut h);
+    h.get_by_label(&format!("{both} is locked, on locked layer “Structure”."));
+    close_strip_overflow(&mut h);
+
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(plan_handles(&mut h).is_empty(), "deselected");
+}
+
+/// ELM-013: a slab's handles are its outline's vertices; with the locked
+/// wall selected as well, its handles are ghosted while the slab's stay
+/// active.
+#[test]
+fn handles_of_a_mixed_selection_follow_each_elements_lock() {
+    let (mut h, ids) = open("handles-mixed");
+    click(&mut h, DVec2::new(12.0, 1.5));
+    assert_eq!(selection(&mut h), [ids.slab]);
+    let corners =
+        [(6.0, 0.0), (12.0, 0.0), (12.0, 6.0), (6.0, 6.0)].map(|(x, y)| (DVec2::new(x, y), HandleStyle::Active));
+    assert_eq!(plan_handles(&mut h), corners.to_vec());
+
+    click_with(&mut h, DVec2::new(2.0, 3.0), Modifiers::SHIFT);
+    let handles = plan_handles(&mut h);
+    assert_eq!(handles.len(), 6, "{handles:?}");
+    for (p, style) in handles {
+        let expected = if p.x < 5.0 {
+            HandleStyle::Ghosted
+        } else {
+            HandleStyle::Active
+        };
+        assert_eq!(style, expected, "{p}");
+    }
+}
+
+/// ELM-013: a 3D view draws the handles of the selected wall at its ends on
+/// its base, projected through the camera; ghosted for the locked wall.
+#[test]
+fn a_3d_view_draws_the_handles_at_the_base() {
+    let (mut h, ids) = open("handles-3d");
+    click(&mut h, DVec2::new(2.0, 3.0));
+    assert_eq!(selection(&mut h), [ids.locked]);
+    let ws = h.state_mut().workspace();
+    let view = ws.doc.project.views.first().unwrap().id;
+    ws.requests.push(Request::OpenPane(Pane::View3d(view)));
+    h.run_steps(3);
+
+    let ws = h.state_mut().workspace();
+    assert_eq!(ws.active_pane, Some(Pane::View3d(view)));
+    let base = ws
+        .doc
+        .project
+        .storeys
+        .get(ws.doc.project.element(ids.locked).unwrap().storey)
+        .unwrap()
+        .elevation;
+    let state = &ws.views_3d[&view];
+    let rect = state.last_rect();
+    let handles = state.last_handles.clone();
+    assert_eq!(handles.len(), 2, "{handles:?}");
+    for (handle, at) in handles {
+        assert_eq!(handle.element, ids.locked);
+        assert_eq!(handle.style, HandleStyle::Ghosted);
+        assert!(rect.contains(at), "{at:?} in {rect:?}");
+        // The ray through the handle passes through the end on the base.
+        let (origin, dir) = state.camera.ray(rect, at);
+        let end = handle.at.extend(base);
+        let off_ray = (end - origin).cross(dir).length();
+        assert!(off_ray < 0.05, "{off_ray} m off the ray through {at:?}");
+    }
+
+    // Deselected, the view draws none.
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    let ws = h.state_mut().workspace();
+    assert!(ws.selection.is_empty());
+    assert!(ws.views_3d[&view].last_handles.is_empty());
 }

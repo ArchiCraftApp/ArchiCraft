@@ -12,7 +12,7 @@ use archicraft_model::command::relink_to_storey;
 use archicraft_model::fields::{FieldSpec, Section, fields_of};
 use archicraft_model::project::DefaultsSlot;
 use archicraft_model::units::{format_area, format_length, format_volume};
-use archicraft_model::{Command, Element, GroupId, KindTag, MODEL_TOLERANCE, PlanMeasure, StoreyId};
+use archicraft_model::{Command, Element, GroupId, KindTag, LockCause, MODEL_TOLERANCE, PlanMeasure, StoreyId};
 use egui::{Id, Ui};
 
 use super::command_widgets::command_button;
@@ -299,6 +299,43 @@ fn selection_only_fields(ui: &mut Ui, ws: &mut Workspace, editing: &mut Editing,
     error
 }
 
+/// What locks the selection when none of its elements can be edited
+/// (ELM-013), shown next to the Locked toggle: a single element by its name
+/// and, when its layer is locked, the layer by its name; elements all on
+/// one locked layer and not locked themselves by the layer; any other
+/// selection as locked.
+fn lock_text(ws: &Workspace) -> String {
+    let project = &ws.doc.project;
+    let causes: Vec<(&Element, Option<LockCause>)> = ws
+        .selected_ids()
+        .into_iter()
+        .filter_map(|id| project.element(id))
+        .map(|e| (e, project.lock_cause(e)))
+        .collect();
+    match causes.as_slice() {
+        [(element, Some(LockCause::Element))] => {
+            tr!("dlg-properties-locked-element", name = element.name.as_str())
+        }
+        [(element, Some(LockCause::Both { layer }))] => tr!(
+            "dlg-properties-locked-both",
+            name = element.name.as_str(),
+            layer = layer.as_str()
+        ),
+        _ => {
+            let mut layers = causes.iter().map(|(_, cause)| match cause {
+                Some(LockCause::Layer { name }) => Some(name.as_str()),
+                _ => None,
+            });
+            match layers.next().flatten() {
+                Some(first) if layers.all(|layer| layer == Some(first)) => {
+                    tr!("dlg-properties-locked-layer", layer = first)
+                }
+                _ => tr!("dlg-properties-all-locked"),
+            }
+        }
+    }
+}
+
 fn lock_toggle(ui: &mut Ui, ws: &mut Workspace) {
     let project = &ws.doc.project;
     let selected: Vec<&Element> = ws
@@ -516,6 +553,7 @@ fn key(unit: Unit, ws: &Workspace, st: &StripState<'_>) -> UnitKey {
         Unit::Group(group) => format!("group:{}", ws.doc.project.group(group).map_or("", |g| g.name.as_str())),
         Unit::Field(spec) => format!("field:{}", spec.key),
         Unit::Derived(i) => format!("derived:{}", st.derived[i].0),
+        Unit::AllLocked => format!("all-locked:{}", lock_text(ws)),
         // Mode and Measure name their command and mode.
         _ => format!("{unit:?}"),
     };
@@ -623,7 +661,7 @@ fn draw_unit(ui: &mut Ui, ws: &mut Workspace, st: &mut StripState<'_>, unit: Uni
         }
         Unit::Group(group) => group_row(ui, ws, group),
         Unit::AllLocked => {
-            ui.label(tr!("dlg-properties-all-locked"));
+            ui.label(lock_text(ws));
         }
         Unit::NameAndStorey => {
             if let Some(editing) = st.editing.as_mut() {
