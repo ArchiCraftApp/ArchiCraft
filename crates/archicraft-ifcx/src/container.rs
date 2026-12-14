@@ -104,11 +104,13 @@ pub(crate) const SERDE_JSON_TOKEN: &str = "$serde_json::private::";
 /// The key by which `serde_json` reads an object as a [`Value`] differently
 /// (`serde_json::raw::TOKEN`, with the feature `raw_value`): an object whose
 /// first key it is stands for the JSON value in the text of that key's
-/// string ([`read_raw_value_token`]).
+/// string. No raw value holds such an object, at any depth
+/// (RUSTSEC-2026-0650), so the reader refuses it in an attribute value
+/// ([`raw_value_key_refused`]).
 pub(crate) const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 
 /// An object key, borrowed from the text when it holds no escapes. Every
-/// visitor of raw text compares an object's first key with
+/// visitor of an attribute value compares an object's first key with
 /// [`RAW_VALUE_TOKEN`].
 pub(crate) struct Key;
 
@@ -116,19 +118,18 @@ impl<'de> DeserializeSeed<'de> for Key {
     type Value = Cow<'de, str>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_str(KeyVisitor("a string key"))
+        deserializer.deserialize_str(KeyVisitor)
     }
 }
 
-/// Reads a string as `serde_json` reads keys (its expectation is the one
-/// that `serde_json` names in its message when the value is no string).
-struct KeyVisitor(&'static str);
+/// Reads a string as `serde_json` reads keys, with its expectation.
+struct KeyVisitor;
 
 impl<'de> Visitor<'de> for KeyVisitor {
     type Value = Cow<'de, str>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str(self.0)
+        formatter.write_str("a string key")
     }
 
     fn visit_borrowed_str<E>(self, text: &'de str) -> Result<Self::Value, E> {
@@ -140,34 +141,25 @@ impl<'de> Visitor<'de> for KeyVisitor {
     }
 }
 
-/// Reads the rest of an object whose first key was [`RAW_VALUE_TOKEN`] as a
-/// [`Value`] reads it, with the same messages: the key's value is a string,
-/// the object is the value in the JSON text of that string, read with
-/// `seed`, and the object ends there.
-pub(crate) fn read_raw_value_token<'de, M: MapAccess<'de>, T>(
-    map: &mut M,
-    seed: impl for<'a> DeserializeSeed<'a, Value = T>,
-) -> Result<T, M::Error> {
-    struct Text;
-
-    impl<'de> DeserializeSeed<'de> for Text {
-        type Value = Cow<'de, str>;
-
-        fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            deserializer.deserialize_str(KeyVisitor("raw value"))
-        }
-    }
-
-    let text = map.next_value_seed(Text)?;
-    let mut inner = serde_json::Deserializer::from_str(&text);
-    seed.deserialize(&mut inner)
-        .and_then(|value| inner.end().map(|()| value))
-        .map_err(de::Error::custom)
+/// The error for an object whose first key is [`RAW_VALUE_TOKEN`] in an
+/// attribute value, with the message of `serde_json` for it in a raw value;
+/// the parser places it where the key ends (NFR-SEC-003).
+///
+/// `serde_json` refuses such an object at any depth of a raw value
+/// (RUSTSEC-2026-0650), but a [`Value`] tree still reads one level of it as
+/// the value in the text of its string. Every reader of an attribute value
+/// refuses it instead, those of raw text and the tree parser of a file
+/// (`Dropped` in `validate`) alike, so that a raw value and its tree accept
+/// the same text with the same message, and a file cannot nest the key to
+/// start the nesting limit over.
+pub(crate) fn raw_value_key_refused<E: de::Error>() -> E {
+    E::custom("unsupported nesting of RawValue")
 }
 
 /// Any JSON value read as a [`Value`] reads it, with the same nesting limit,
-/// number ranges, string checks and [`RAW_VALUE_TOKEN`], without keeping
-/// anything.
+/// number ranges and string checks, without keeping anything. An object
+/// whose first key is [`RAW_VALUE_TOKEN`] is refused
+/// ([`raw_value_key_refused`]).
 pub(crate) struct Skip;
 
 impl<'de> DeserializeSeed<'de> for Skip {
@@ -217,7 +209,7 @@ impl<'de> Visitor<'de> for Skip {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
         let first = map.next_key_seed(Key)?;
         if first.as_deref() == Some(RAW_VALUE_TOKEN) {
-            return read_raw_value_token(&mut map, Skip);
+            return Err(raw_value_key_refused());
         }
         let mut key = first;
         while key.is_some() {

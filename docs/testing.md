@@ -446,7 +446,8 @@ never see it, and only fuzzing needs a nightly toolchain.
 
 `fuzz/dict/ifcx.dict` is the libFuzzer dictionary for the IFCX targets: JSON tokens, the key
 by which `serde_json` reads an object as a tree differently (`$serde_json::private::RawValue`,
-which the readers of raw attribute values must read as a tree does), every object key of the
+which both parsers must refuse alike as the first key of an object in an attribute value,
+since no raw value may hold it), every object key of the
 golden files (IFCX structure, `bsi::`, `usd::` and `archicraft::` attributes and their
 fields) and frequent values. Extend it when the format gains keys.
 

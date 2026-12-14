@@ -19,8 +19,10 @@
 //! checking allocates nothing per value.
 //!
 //! The value is read to its end as a tree is, with the same nesting limit,
-//! number ranges, string checks and keys ([`RAW_VALUE_TOKEN`]), so that text
-//! that does not parse gets the message of the tree parser.
+//! number ranges and string checks, so that text that does not parse gets
+//! the message of the tree parser. An object whose first key is
+//! [`RAW_VALUE_TOKEN`] is refused, as the tree parser of a file refuses it
+//! ([`raw_value_key_refused`]).
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
@@ -33,7 +35,7 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 #[cfg(doc)]
 use super::check_value;
 use super::{MAX_SCHEMA_DEPTH, SchemaSet};
-use crate::container::{DataType, Key, RAW_VALUE_TOKEN, Skip, ValueDescription, read_raw_value_token};
+use crate::container::{DataType, Key, RAW_VALUE_TOKEN, Skip, ValueDescription, raw_value_key_refused};
 use crate::message::Message;
 
 /// Checks raw attribute values against the descriptions of one schema set,
@@ -468,7 +470,7 @@ impl<'de> Visitor<'de> for Check<'_, '_> {
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let mut key = map.next_key_seed(Key)?;
         if key.as_deref() == Some(RAW_VALUE_TOKEN) {
-            return read_raw_value_token(&mut map, self);
+            return Err(raw_value_key_refused());
         }
         let Check { plan, schemas, out } = self;
         for (own, out) in plan.checks.iter().zip(out.iter_mut()) {
@@ -532,5 +534,46 @@ impl<'de> Visitor<'de> for Check<'_, '_> {
         }
         fields.read.set(read);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::container::IfcxFile;
+
+    /// NFR-SEC-003: an object whose first key is the raw-value key of
+    /// `serde_json` is no raw value (RUSTSEC-2026-0650); text that holds one
+    /// anyway is refused where its key ends, at any depth and in a member
+    /// that no description names, as the tree parser of a file refuses it.
+    #[test]
+    fn the_raw_value_key_is_refused_at_any_depth() {
+        let file: IfcxFile = serde_json::from_value(json!({
+            "header": {"id": "t", "ifcxVersion": "ifcx_alpha", "dataVersion": "1", "author": "T", "timestamp": "t"},
+            "imports": [],
+            "schemas": {"t::object": {"value": {"dataType": "Object", "objectRestrictions": {"values": {
+                "x": {"dataType": "Array", "arrayRestrictions": {"value": {"dataType": "Real"}}},
+            }}}}},
+            "data": [],
+        }))
+        .unwrap();
+        let schemas = SchemaSet::for_file(&file, &[], &mut Vec::new());
+        let desc = schemas.get("t::object").unwrap();
+        for (text, column) in [
+            (r#"{"$serde_json::private::RawValue": "{\"x\": []}"}"#, 33),
+            (r#"{"x": [{"$serde_json::private::RawValue": "1"}]}"#, 40),
+            (r#"{"y": {"$serde_json::private::RawValue": "1"}}"#, 39),
+        ] {
+            assert_eq!(
+                Checks::new(&schemas).check(desc, text).unwrap_err().to_string(),
+                format!("ifcx-detail(detail=\"unsupported nesting of RawValue at line 1 column {column}\")"),
+                "{text}"
+            );
+        }
+        Checks::new(&schemas)
+            .check(desc, r#"{"x": [], "$serde_json::private::RawValue": "1"}"#)
+            .unwrap();
     }
 }

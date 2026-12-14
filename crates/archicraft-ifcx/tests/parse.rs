@@ -67,7 +67,10 @@ fn nested(levels: usize) -> String {
 /// NFR-SEC-003, NFR-REL-007: attribute values that `serde_json` skips as raw
 /// text but rejects as a tree (numbers out of range, nesting past the limit,
 /// invalid surrogates), and plain syntax errors inside them, are rejected
-/// with the message of the tree parser.
+/// with the message of the tree parser. An object whose first key is the
+/// raw-value key of `serde_json`, which no raw value may hold
+/// (RUSTSEC-2026-0650), is rejected by both at any depth, where its key ends;
+/// as a later key it is a key like any other.
 #[test]
 fn damaged_attribute_values_get_the_message_of_the_tree_parser() {
     let values = [
@@ -102,6 +105,8 @@ fn damaged_attribute_values_get_the_message_of_the_tree_parser() {
         r#"{"$serde_json::private::RawValue": "["}"#,
         r#"{"$serde_json::private::RawValue": "5", "b": 1}"#,
         r#"{"a": 1, "$serde_json::private::RawValue": 5}"#,
+        r#"[1, {"x": {"$serde_json::private::RawValue": "5"}}]"#,
+        r#"{"$serde_json::private::RawValu\u0065": "5"}"#,
         r#"{"$serde_json::private::Number": "5"}"#,
         r#"{"a": 1, "a": [2]}"#,
     ];
@@ -114,6 +119,30 @@ fn damaged_attribute_values_get_the_message_of_the_tree_parser() {
     assert_same(&invalid_utf8, "invalid UTF-8 in a string");
     validate::parse_raw(&document(&nested(123))).unwrap();
     assert!(validate::parse_raw(&document("1e400")).is_err());
+    let token = r#""$serde_json::private::RawValue""#;
+    for (value, key) in [
+        (r#"{"$serde_json::private::RawValue": "5"}"#, token),
+        (r#"{"$serde_json::private::RawValue": 5}"#, token),
+        (r#"[1, {"x": {"$serde_json::private::RawValue": "5"}}]"#, token),
+        (
+            r#"{"$serde_json::private::RawValu\u0065": "5"}"#,
+            r#""$serde_json::private::RawValu\u0065""#,
+        ),
+    ] {
+        let bytes = document(value);
+        let end = std::str::from_utf8(&bytes).unwrap().find(key).unwrap() + key.len();
+        assert_eq!(
+            validate::parse(&bytes).unwrap_err().message.to_string(),
+            format!("ifcx-file-invalid(detail=\"unsupported nesting of RawValue at line 1 column {end}\")"),
+            "{value}"
+        );
+    }
+    for value in [
+        r#"{"a": 1, "$serde_json::private::RawValue": 5}"#,
+        r#"{"$serde_json::private::Number": "5"}"#,
+    ] {
+        validate::parse_raw(&document(value)).unwrap();
+    }
 }
 
 /// NFR-SEC-003, NFR-REL-007: when a document has several problems, both
@@ -287,7 +316,9 @@ fn checked_document(id: &str, value: &str) -> Vec<u8> {
 /// the same first mismatch: for every type and restriction, mismatches deep
 /// inside containers and several at once, inherited descriptions, repeated
 /// fields (the last counts) and the keys by which serde_json reads a tree
-/// differently.
+/// differently as later keys. As an object's first key, the raw-value key
+/// makes the file invalid in both parsers, so neither check sees it
+/// (RUSTSEC-2026-0650).
 #[test]
 fn raw_values_are_checked_as_their_trees() {
     let values = [
@@ -323,13 +354,8 @@ fn raw_values_are_checked_as_their_trees() {
         r#"{"inner": {"x": 1}, "inner": {"name": "n"}}"#,
         r#"{"inner": {"name": "n"}, "inner": {"x": 1}}"#,
         r#"{"y": 1}"#,
-        // The keys by which serde_json reads a tree differently: the first
-        // as the only key of an object is the JSON text of its string.
-        r#"{"$serde_json::private::RawValue": "[[1, 2], [3]]"}"#,
-        r#"{"$serde_json::private::RawValue": "{\"x\": 1, \"list\": [\"2\"]}"}"#,
-        r#"{"$serde_json::private::RawValue": "\"b\""}"#,
-        r#"{"x": {"$serde_json::private::RawValue": "\"1\""}, "list": [{"$serde_json::private::RawValue": "2"}]}"#,
-        r#"[{"$serde_json::private::RawValue": "[1, {\"$serde_json::private::RawValue\": \"true\"}]"}]"#,
+        // The keys by which serde_json reads a tree differently, as later
+        // keys.
         r#"{"x": 1, "list": [], "$serde_json::private::RawValue": "[]"}"#,
         r#"{"$serde_json::private::Number": "5"}"#,
     ];
@@ -368,29 +394,59 @@ fn raw_values_are_checked_as_their_trees() {
             "no case reports {reason}: {messages:#?}"
         );
     }
+    for value in [
+        r#"{"$serde_json::private::RawValue": "[[1, 2], [3]]"}"#,
+        r#"{"$serde_json::private::RawValue": "{\"x\": 1, \"list\": [\"2\"]}"}"#,
+        r#"{"x": {"$serde_json::private::RawValue": "\"1\""}, "list": [{"$serde_json::private::RawValue": "2"}]}"#,
+        r#"[{"$serde_json::private::RawValue": "[1, {\"$serde_json::private::RawValue\": \"true\"}]"}]"#,
+    ] {
+        for id in schemas.as_object().unwrap().keys() {
+            let bytes = checked_document(id, value);
+            let refused = validate::parse_raw(&bytes).unwrap_err();
+            assert_eq!(validate::parse(&bytes).unwrap_err(), refused, "{id} = {value}");
+            let message = refused.message.to_string();
+            assert!(
+                message.starts_with("ifcx-file-invalid(detail=\"unsupported nesting of RawValue at "),
+                "{id} = {value}: {message}"
+            );
+        }
+    }
 }
 
 /// NFR-SEC-003: a raw value that does not parse as a tree, which `parse_raw`
 /// never lets through but a container deserialised by hand can hold, is
 /// reported with the message of the tree parser, also when it would not
-/// match its description before the damage.
+/// match its description before the damage. Not even such a container
+/// holds an object whose first key is the raw-value key of `serde_json`:
+/// `serde_json` refuses it in a raw value (RUSTSEC-2026-0650), where the
+/// tree parser would read it as the text of its string.
 #[test]
 fn raw_values_that_do_not_parse_get_the_message_of_the_tree_parser() {
     let values = [
         "[\"x\", 1e400]",
         &format!("[\"x\", {}]", nested(200)),
         r#"["x", "\ud800"]"#,
-        r#"{"$serde_json::private::RawValue": 5}"#,
-        r#"{"$serde_json::private::RawValue": "[1,"}"#,
-        r#"{"$serde_json::private::RawValue": "[1] x"}"#,
-        r#"{"$serde_json::private::RawValue": "[1]", "b": 1}"#,
-        r#"[{"$serde_json::private::RawValue": "\"x\""}, {"$serde_json::private::RawValue": "1e400"}]"#,
     ];
     let schemas = json!({ "t::points": check_schemas()["t::points"] });
-    for value in values {
-        let text = format!(
+    let container = |value: &str| {
+        format!(
             r#"{{"header":{{"id":"check","ifcxVersion":"ifcx_alpha","dataVersion":"1","author":"Test","timestamp":"t"}},"imports":[],"schemas":{schemas},"data":[{{"path":"a","attributes":{{"t::points":{value}}}}}]}}"#
+        )
+    };
+    for value in [
+        r#"{"$serde_json::private::RawValue": 5}"#,
+        r#"{"$serde_json::private::RawValue": "[[1, 2]]"}"#,
+        r#"{"$serde_json::private::RawValue": "[1] x"}"#,
+        r#"[{"$serde_json::private::RawValue": "\"x\""}, {"$serde_json::private::RawValue": "1e400"}]"#,
+    ] {
+        let refused = serde_json::from_str::<archicraft_ifcx::IfcxFile<&RawValue>>(&container(value)).unwrap_err();
+        assert!(
+            refused.to_string().starts_with("unsupported nesting of RawValue"),
+            "{value}: {refused}"
         );
+    }
+    for value in values {
+        let text = container(value);
         let raw: archicraft_ifcx::IfcxFile<&RawValue> = serde_json::from_str(&text).unwrap();
         let detail = raw.data[0].attributes["t::points"].value().unwrap_err().to_string();
         let problems = validate::validate(&raw);
@@ -423,7 +479,9 @@ fn opening_a_malformed_file_reports_the_parse_message() {
 /// NFR-SEC-003: an attribute value read from raw text, whole or one field of
 /// it (as the format version of a project is read), is the value read from
 /// its tree, for objects with repeated fields and for the keys by which
-/// serde_json reads a tree differently too.
+/// serde_json reads a tree differently too, as later keys. As an object's
+/// first key, at any depth, the raw-value key makes the text no raw value at
+/// all (RUSTSEC-2026-0650), so the reader never reads one that holds it.
 #[test]
 fn raw_attribute_values_read_as_their_trees() {
     let texts = [
@@ -436,9 +494,8 @@ fn raw_attribute_values_read_as_their_trees() {
         "5",
         r#""formatVersion""#,
         "null",
-        r#"{"$serde_json::private::RawValue": "{\"formatVersion\": \"3\"}"}"#,
-        r#"{"$serde_json::private::RawValue": "5"}"#,
         r#"{"a": 1, "$serde_json::private::RawValue": "5"}"#,
+        r#"{"a": {"b": 1, "$serde_json::private::RawValue": "5"}}"#,
     ];
     for text in texts {
         let tree: Value = serde_json::from_str(text).unwrap();
@@ -447,5 +504,16 @@ fn raw_attribute_values_read_as_their_trees() {
         for key in ["formatVersion", "a", "$serde_json::private::RawValue"] {
             assert_eq!(raw.field(key).unwrap(), tree.field(key).unwrap(), "{text}: {key}");
         }
+    }
+    for text in [
+        r#"{"$serde_json::private::RawValue": "{\"formatVersion\": \"3\"}"}"#,
+        r#"{"$serde_json::private::RawValue": "5"}"#,
+        r#"{"formatVersion": [{"$serde_json::private::RawValue": "5"}]}"#,
+    ] {
+        let refused = serde_json::from_str::<&RawValue>(text).unwrap_err();
+        assert!(
+            refused.to_string().starts_with("unsupported nesting of RawValue"),
+            "{text}: {refused}"
+        );
     }
 }
