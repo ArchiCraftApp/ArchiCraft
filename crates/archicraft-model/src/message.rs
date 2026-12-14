@@ -243,6 +243,12 @@ pub const ALL_KEYS: &[&str] = &[
     "model-problem-relation-end-missing",
     "model-problem-relation-ends-missing",
     "model-problem-profile-material-missing",
+    // Outline edits (outline/edit.rs, ReshapeError).
+    "model-error-ring-missing",
+    "model-error-node-missing",
+    "model-error-edge-missing",
+    "model-error-offset-collapse",
+    "model-error-chamfer-length",
     // Profiles (validate.rs, validate_profile and check_parametric_shape).
     "model-error-profile-name",
     "model-error-profile-origin",

@@ -26,6 +26,10 @@ use serde::{Deserialize, Serialize};
 use crate::message::Message;
 use crate::selection::PartRef;
 
+mod edit;
+
+pub use edit::{ReshapeError, ReshapeOp};
+
 /// The index of a ring in an [`Outline`]: 0 is the outer ring, 1.. the holes.
 pub type RingIndex = u16;
 
@@ -458,24 +462,24 @@ mod tests {
     /// Edge data that tells edges apart, so the tests see whether data
     /// follows its edge (NFR-USE-002).
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-    struct TestEdge {
-        tag: u32,
+    pub(super) struct TestEdge {
+        pub(super) tag: u32,
     }
 
     impl EdgeData for TestEdge {}
 
-    fn rectangle(min: DVec2, max: DVec2) -> Vec<DVec2> {
+    pub(super) fn rectangle(min: DVec2, max: DVec2) -> Vec<DVec2> {
         vec![min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)]
     }
 
     /// The upper floor slab of `samples::two_storey_shell`: 12 x 9 m with
     /// the 3 x 1.2 m stair hole, both given counter-clockwise as there.
-    fn shell<E: EdgeData>() -> Outline<E> {
+    pub(super) fn shell<E: EdgeData>() -> Outline<E> {
         let stair = rectangle(DVec2::new(6.0, 1.0), DVec2::new(9.0, 2.2));
         Outline::from_rings(rectangle(DVec2::ZERO, DVec2::new(12.0, 9.0)), [stair])
     }
 
-    fn tagged(mut outline: Outline<TestEdge>) -> Outline<TestEdge> {
+    pub(super) fn tagged(mut outline: Outline<TestEdge>) -> Outline<TestEdge> {
         for (r, ring) in outline.rings.iter_mut().enumerate() {
             for (i, vertex) in ring.vertices.iter_mut().enumerate() {
                 vertex.next.data.tag = (100 * r + i) as u32;

@@ -213,6 +213,11 @@ fn error_representatives() -> Vec<Message> {
     let mut messages: Vec<Message> = [
         "model-error-no-change",
         "model-error-invalid-distance",
+        "model-error-ring-missing",
+        "model-error-node-missing",
+        "model-error-edge-missing",
+        "model-error-offset-collapse",
+        "model-error-chamfer-length",
         "model-error-element-not-found",
         "model-error-duplicate-element-id",
         "model-error-kind-change",
