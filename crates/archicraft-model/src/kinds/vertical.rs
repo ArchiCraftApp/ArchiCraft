@@ -15,6 +15,7 @@ use crate::ids::StoreyId;
 use crate::message::Message;
 use crate::project::Project;
 use crate::storey::StoreyList;
+use crate::transform::{TransformContext, TransformError};
 use crate::validate::{MAX_HEIGHT, MAX_LINKED_STOREYS, MAX_OFFSET, MIN_HEIGHT};
 
 /// Base offset and top of a vertical element. The base is an offset from
@@ -109,6 +110,28 @@ impl VerticalLink {
         };
         self.top = TopLink::Fixed { height: top - bottom };
         true
+    }
+
+    /// The link moved up by `dz` (down if negative) for an element on the
+    /// home storey of `ctx` (EDT-001): the base offset changes by `dz`, a
+    /// fixed top moves with the base and a storey-linked top keeps its
+    /// storey, so the element's height changes. Refused if that puts the top
+    /// below the base, checked through [`Self::extent`] when `ctx` has the
+    /// storeys (ELM-006); [`crate::validate::validate_element`] checks the
+    /// same when the element is applied.
+    pub(crate) fn moved_up(&self, dz: f64, ctx: &TransformContext<'_>) -> Result<Self, TransformError> {
+        let moved = VerticalLink {
+            base_offset: self.base_offset + dz,
+            top: self.top,
+        };
+        if dz != 0.0
+            && let Some((home, storeys)) = ctx.storeys()
+            && let Some((bottom, top)) = moved.extent(home, storeys)
+            && top - bottom < MIN_HEIGHT
+        {
+            return Err(TransformError::Invalid(Message::new("model-error-top-below-base")));
+        }
+        Ok(moved)
     }
 
     /// Replaces the top by the fixed height `height` above the base

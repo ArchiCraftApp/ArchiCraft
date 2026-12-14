@@ -116,6 +116,14 @@ impl TransformSupport {
         .with(TransformClass::PlanIsometry)
         .with(TransformClass::PlanReflection);
 
+    /// Every transformation that keeps vertical lines vertical: all but
+    /// [`TransformClass::TiltedRotation`]. Walls and slabs accept it
+    /// (EDT-001, EDT-006).
+    pub const UPRIGHT: Self = Self::PLAN_RIGID
+        .with(TransformClass::Vertical)
+        .with(TransformClass::UniformPlanScale)
+        .with(TransformClass::NonUniformPlanScale);
+
     /// This support plus `class`.
     pub const fn with(self, class: TransformClass) -> Self {
         Self(self.0 | class.bit())
@@ -137,7 +145,9 @@ impl TransformSupport {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TransformError {
     /// The transformation's parameters are invalid, for example a scale
-    /// factor of zero; found before any kind is asked.
+    /// factor of zero, found before any kind is asked; or the transformed
+    /// element would be, for example a vertical move that puts a wall's
+    /// storey-linked top below its base.
     Invalid(Message),
     /// The element's kind cannot represent the result. `kind_noun` is the
     /// kind's [`KindDescriptor::noun_key`]; `reason` the message the user
@@ -250,7 +260,7 @@ impl<T> Transformed<T> {
 /// rounding of `angle`, [`near_zero`]), so that turning
 /// by ±90° does not drift (archicraft-t362) and stored coordinates stay
 /// stable.
-fn sin_cos(angle: f64) -> (f64, f64) {
+pub(crate) fn sin_cos(angle: f64) -> (f64, f64) {
     let quarters = (angle / FRAC_PI_2).round();
     if near_zero(angle - quarters * FRAC_PI_2, angle) {
         match quarters.rem_euclid(4.0) as u8 {

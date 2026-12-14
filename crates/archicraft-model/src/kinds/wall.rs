@@ -14,7 +14,7 @@ use crate::project::{DefaultsSlot, Project};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
-use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
+use crate::transform::{Transform, TransformContext, TransformError, TransformNote, TransformSupport, Transformed};
 use crate::validate;
 
 /// Location of a wall's reference line within its thickness (WAL-003).
@@ -348,7 +348,7 @@ impl Kind for Wall {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
         part_roles: &[],
-        transforms: TransformSupport::PLAN_RIGID,
+        transforms: TransformSupport::UPRIGHT,
     };
 
     type Part = WallPart;
@@ -369,8 +369,12 @@ impl Kind for Wall {
         Ok(self.clone())
     }
 
-    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
-        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+    /// The ends are transformed in plan; a vertical move changes the base
+    /// offset and keeps the top's link ([`VerticalLink::moved_up`]); a
+    /// scale keeps the thickness, with a note (EDT-001, EDT-006).
+    fn transform(&self, t: &Transform, ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let (plan, dz) = super::upright_parts(t, &Self::DESCRIPTOR)?;
+        let link = self.link().moved_up(dz, ctx)?;
         let (start, end) = (plan.transform_point2(self.start), plan.transform_point2(self.end));
         // A mirror swaps the sides of the reference line. Swapping the ends
         // keeps the exterior face on the right, now on the mirrored exterior
@@ -380,11 +384,17 @@ impl Kind for Wall {
         } else {
             (start, end)
         };
-        Ok(Transformed::new(Self {
+        let mut wall = Self {
             start,
             end,
             ..self.clone()
-        }))
+        };
+        wall.set_link(link);
+        let mut result = Transformed::new(wall);
+        if super::scales(t) {
+            result.notes.push(TransformNote::NotScaled { parameter: "thickness" });
+        }
+        Ok(result)
     }
 
     fn vertical_extent(&self, home: StoreyId, storeys: &StoreyList) -> Option<(f64, f64)> {

@@ -22,7 +22,8 @@ use common::{edit, node_index, save};
 
 /// The two-storey shell with one dummy per top link (fixed, storey,
 /// relative, each with a non-zero offset) added on the ground floor, and the
-/// ids of the added elements.
+/// ids of the added elements. The first is not turned, the others are
+/// (EDT-001).
 fn shell_with_a_dummy_per_top_link() -> (Project, Vec<ElementId>, StoreyId) {
     let mut p = samples::two_storey_shell();
     let ground = p.storeys.ground();
@@ -51,6 +52,7 @@ fn shell_with_a_dummy_per_top_link() -> (Project, Vec<ElementId>, StoreyId) {
                 base_offset: 0.05 * (i + 1) as f64,
                 top: *top,
             };
+            d.rotation = 0.25 * i as f64;
             d.into_element(&p, ground, i as u32)
         })
         .collect();
@@ -121,6 +123,7 @@ fn a_dummy_element_is_written_through_its_codec_and_declared() {
         [
             "origin",
             "size",
+            "rotation",
             "baseOffset",
             "top",
             "parts",
@@ -133,6 +136,17 @@ fn a_dummy_element_is_written_through_its_codec_and_declared() {
     assert_eq!(dummy["top"]["link"], "storey");
     assert_eq!(dummy["top"]["storey"], upper.to_string());
     assert_eq!(dummy["parts"], false);
+    assert_eq!(dummy["rotation"], 0.25);
+    let unturned = ids
+        .iter()
+        .map(|id| project.element(*id).unwrap())
+        .find(|e| e.as_dummy().unwrap().rotation == 0.0)
+        .unwrap();
+    let unturned = &file["data"][node_index(&file, &unturned.name)]["attributes"]["archicraft::dummy"];
+    assert!(
+        unturned.get("rotation").is_none(),
+        "left out when not turned: {unturned}"
+    );
 
     let declared = file["schemas"].as_object().unwrap();
     assert!(declared.contains_key("archicraft::dummy"), "{:?}", declared.keys());
@@ -147,6 +161,10 @@ fn a_dummy_element_is_written_through_its_codec_and_declared() {
     assert_eq!(
         members(&declared["archicraft::dummy"]["value"])["profile"],
         serde_json::json!({"dataType": "String", "optional": true})
+    );
+    assert_eq!(
+        members(&declared["archicraft::dummy"]["value"])["rotation"],
+        serde_json::json!({"dataType": "Real", "quantityKind": "Plane angle", "optional": true})
     );
     let kinds = &members(&declared["archicraft::element"]["value"])["kind"]["enumRestrictions"]["options"];
     assert_eq!(kinds, &serde_json::json!(["wall", "slab", "space", "column", "dummy"]));

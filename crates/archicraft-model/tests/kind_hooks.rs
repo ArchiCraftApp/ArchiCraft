@@ -523,8 +523,8 @@ fn relinking_the_test_kind_keeps_its_position() {
     }
 }
 
-/// EDT-001, EDT-007: the test kind translates, but refuses a mirror (and a
-/// rotation) with `TransformError::Unsupported` naming its kind.
+/// EDT-001, EDT-007: the test kind translates and rotates, but refuses a
+/// mirror with `TransformError::Unsupported` naming its kind.
 #[cfg(feature = "test-kinds")]
 #[test]
 fn the_test_kind_refuses_mirrors() {
@@ -537,27 +537,24 @@ fn the_test_kind_refuses_mirrors() {
         a: DVec2::ZERO,
         b: DVec2::Y,
     };
-    let refusal = |key| {
+    assert_eq!(
+        d.kind.transform(&mirror, &ctx),
         Err(TransformError::Unsupported {
             kind_noun: "model-kind-test-noun",
-            reason: archicraft_model::Message::new(key).nested(
+            reason: archicraft_model::Message::new("model-transform-refused-mirror").nested(
                 "kinds",
                 archicraft_model::Message::new("model-kind-test-noun").count("count", 2),
             ),
         })
-    };
-    assert_eq!(
-        d.kind.transform(&mirror, &ctx),
-        refusal("model-transform-refused-mirror")
     );
     let rotation = Transform::Rotate {
         center: DVec2::ZERO,
         angle: FRAC_PI_2,
     };
-    assert_eq!(
-        d.kind.transform(&rotation, &ctx),
-        refusal("model-transform-refused-rotation")
-    );
+    let archicraft_model::ElementKind::Dummy(turned) = d.kind.transform(&rotation, &ctx).unwrap().value else {
+        panic!("a test element stays one");
+    };
+    assert_eq!((turned.origin, turned.rotation), (DVec2::new(-1.0, 0.0), FRAC_PI_2));
     d.kind.translate(DVec2::new(2.0, 0.5));
     assert_eq!(d.as_dummy().unwrap().origin, DVec2::new(2.0, 1.5));
 }
@@ -659,16 +656,27 @@ fn each_kind_refuses_exactly_what_its_descriptor_excludes() {
             }
         }
     }
-    // The declared support of the kinds of this bead (EDT-001, EDT-007).
-    let rigid = archicraft_model::transform::TransformSupport::PLAN_RIGID;
-    for kind in [
-        KindTag::Wall,
-        KindTag::Slab,
-        KindTag::Space,
-        KindTag::Text,
-        KindTag::Column,
-    ] {
-        assert_eq!(kind.descriptor().transforms, rigid, "{kind:?}");
+    // The declared support (EDT-001, EDT-006, EDT-007): walls and slabs
+    // accept every transformation but a tilted rotation, the test kind also
+    // refuses mirrors, the other kinds take the rigid motions in plan.
+    use archicraft_model::transform::TransformSupport;
+    let upright = TransformSupport::UPRIGHT;
+    for class in TransformClass::ALL {
+        assert_eq!(
+            upright.accepts(class),
+            class != TransformClass::TiltedRotation,
+            "{class:?}"
+        );
+    }
+    assert_eq!(KindTag::Wall.descriptor().transforms, upright);
+    assert_eq!(KindTag::Slab.descriptor().transforms, upright);
+    #[cfg(feature = "test-kinds")]
+    assert_eq!(
+        KindTag::Dummy.descriptor().transforms,
+        upright.without(TransformClass::PlanReflection)
+    );
+    for kind in [KindTag::Space, KindTag::Text, KindTag::Column] {
+        assert_eq!(kind.descriptor().transforms, TransformSupport::PLAN_RIGID, "{kind:?}");
     }
     // A rotation about a vertical axis is the plan rotation: about -Z by
     // a quarter turn is a clockwise quarter turn in plan.
