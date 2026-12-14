@@ -164,6 +164,45 @@ fn the_raw_parser_enforces_the_same_limits() {
     );
 }
 
+/// The key by which `serde_json` reads an object of a tree as the JSON value
+/// in the text of its string, nested `levels` times as in RUSTSEC-2026-0650:
+/// each text, `arrays` arrays deep around the next such object, starts again
+/// at the top of the nesting limit. The innermost value is `0`.
+fn nested_raw_value_tokens(levels: usize, arrays: usize) -> String {
+    let mut text = "0".to_owned();
+    for _ in 0..levels {
+        let string = serde_json::to_string(&text).unwrap();
+        text = format!(
+            r#"{}{{"$serde_json::private::RawValue":{string}}}{}"#,
+            "[".repeat(arrays),
+            "]".repeat(arrays)
+        );
+    }
+    text
+}
+
+/// A file that nests the raw-value key of `serde_json` as RUSTSEC-2026-0650
+/// does, in an attribute value or in a schema, does not open: it is invalid
+/// instead of overflowing the stack, whose nesting limit each level's text
+/// would start again (D.9, NFR-SEC-003). Both parsers reject it alike.
+#[test]
+fn a_file_nesting_the_raw_value_key_is_invalid_instead_of_overflowing_the_stack() {
+    let nested = nested_raw_value_tokens(16, 100);
+    let in_attribute = document(&[], &nested);
+    let in_schema = document(&[], "0").replace(r#""schemas":{}"#, &format!(r#""schemas":{{"test::deep":{nested}}}"#));
+    for (place, text) in [("attribute", in_attribute), ("schema", in_schema)] {
+        let problem = archicraft_ifcx::load(text.as_bytes()).unwrap_err();
+        assert!(
+            problem
+                .message
+                .to_string()
+                .starts_with("ifcx-file-invalid(detail=\"unsupported nesting of RawValue at line 1 column "),
+            "{place}: {problem}"
+        );
+        assert_eq!(validate::parse(text.as_bytes()).unwrap_err(), problem, "{place}");
+    }
+}
+
 /// The walls-and-slab reference model with extra data entries appended.
 fn model_with(entries: impl IntoIterator<Item = Value>) -> Vec<u8> {
     let mut file: Value = serde_json::from_slice(&golden("walls-and-slab.ifcx")).unwrap();

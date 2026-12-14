@@ -30,7 +30,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Number, Value};
 
 use super::schema;
-use crate::container::{Key, RAW_VALUE_TOKEN, Skip, read_raw_value_token};
+use crate::container::{Key, RAW_VALUE_TOKEN, Skip, raw_value_key_refused};
 
 /// What the reader reads of a value.
 #[derive(Debug, PartialEq)]
@@ -178,7 +178,7 @@ impl<'de> Visitor<'de> for Read<'_> {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
         let first = map.next_key_seed(Key)?;
         if first.as_deref() == Some(RAW_VALUE_TOKEN) {
-            return read_raw_value_token(&mut map, self.0);
+            return Err(raw_value_key_refused());
         }
         let (fields, keys) = match self.0 {
             Shape::Object { fields, keys } => (Some(fields), *keys),
@@ -277,14 +277,35 @@ mod tests {
         }
     }
 
-    /// NFR-SEC-003: an object whose first key is the token by which
-    /// `serde_json` reads a raw value stands for the value in its string,
-    /// read with the same shape; a value whose tree does not parse does not
-    /// parse with a shape either, even in a member nothing reads.
+    /// NFR-SEC-003: a value whose tree does not parse does not parse with a
+    /// shape either, even in a member nothing reads. An object whose first
+    /// key is the raw-value key of `serde_json` is no raw value
+    /// (RUSTSEC-2026-0650); text that holds one anyway is refused where its
+    /// key ends, at any depth, as the tree parser of a file refuses it
+    /// (`validate::parse`). As a later key it is a member like any other.
     #[test]
     fn a_value_parses_as_its_tree_does() {
-        let text = r#"{"$serde_json::private::RawValue": "{\"size\": 1, \"other\": 2}"}"#;
-        assert_eq!(shape().read(raw(text)).unwrap(), json!({"size": 1}));
+        for (text, column) in [
+            (
+                r#"{"$serde_json::private::RawValue": "{\"size\": 1, \"other\": 2}"}"#,
+                33,
+            ),
+            (
+                r#"{"items": [{"name": {"$serde_json::private::RawValue": "\"x\""}}]}"#,
+                53,
+            ),
+            (r#"{"other": [{"$serde_json::private::RawValue": 1}]}"#, 44),
+        ] {
+            assert!(serde_json::from_str::<&RawValue>(text).is_err(), "{text}");
+            let refused = shape()
+                .deserialize(&mut serde_json::Deserializer::from_str(text))
+                .unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                format!("unsupported nesting of RawValue at line 1 column {column}"),
+                "{text}"
+            );
+        }
         let text = r#"{"size": 1, "$serde_json::private::RawValue": 2}"#;
         assert_eq!(shape().read(raw(text)).unwrap(), json!({"size": 1}));
         for text in [

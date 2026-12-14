@@ -463,23 +463,36 @@ fn check_imports<A>(file: IfcxFile<A>) -> Result<IfcxFile<A>, Problem> {
 /// attribute value becomes a [`Value`] tree, which takes more than ten times
 /// the bytes of the file for meshes; opening a file uses [`parse_raw`].
 pub fn parse(bytes: &[u8]) -> Result<IfcxFile, Problem> {
-    check_size(bytes)?;
-    check_imports(serde_json::from_slice(bytes).map_err(parse_error)?)
+    parse_container(bytes)
 }
 
 /// [`parse`] without the trees: every attribute value stays raw JSON text
 /// borrowed from `bytes` until it is read, so that the file's attributes
 /// cost a pointer and a length each (NFR-SEC-003). It accepts exactly the
 /// documents [`parse`] accepts and rejects the others with the same message.
+pub fn parse_raw(bytes: &[u8]) -> Result<IfcxFile<&RawValue>, Problem> {
+    parse_container(bytes)
+}
+
+/// [`parse`] and [`parse_raw`], which differ only in the type `A` of the
+/// attribute values: both take the same passes, so that they accept the
+/// same documents and reject the others with the same message.
 ///
 /// `serde_json` checks a raw value's syntax but neither the nesting limit
 /// nor the range of its numbers, so a first pass reads the whole document
-/// as [`parse`] does, without keeping anything (`Syntax`), before the second
-/// builds the container. When either pass fails, the message comes from
-/// parsing the document as [`parse`] does, each attribute read as a tree
-/// reads it but not kept (`Dropped`): that pass stops where [`parse`] stops,
-/// for the same reason, without holding any attribute.
-pub fn parse_raw(bytes: &[u8]) -> Result<IfcxFile<&RawValue>, Problem> {
+/// as a tree reads it, without keeping anything (`Syntax`), before the
+/// second builds the container. When either pass fails, the message comes
+/// from parsing the document as a tree, each attribute read as a tree reads
+/// it but not kept (`Dropped`): that pass stops where the tree stops, for
+/// the same reason, without holding any attribute.
+///
+/// `Syntax` fails on every key by which `serde_json` reads a tree
+/// differently ([`SERDE_JSON_TOKEN`]), so `Dropped` reads every document
+/// that holds one before the container is built. It refuses an object
+/// whose first key is [`RAW_VALUE_TOKEN`](crate::container::RAW_VALUE_TOKEN) in an attribute value, which no
+/// raw value holds but a tree reads (RUSTSEC-2026-0650): the tree is refused
+/// it as the raw value is ([`raw_value_key_refused`](crate::container::raw_value_key_refused)).
+fn parse_container<'a, A: Deserialize<'a>>(bytes: &'a [u8]) -> Result<IfcxFile<A>, Problem> {
     check_size(bytes)?;
     let file = serde_json::from_slice::<Syntax>(bytes)
         .ok()
@@ -552,8 +565,7 @@ impl<'de> Visitor<'de> for SyntaxVisitor {
 
 /// An object key for [`Syntax`]. It rejects the keys by which `serde_json`
 /// reads a [`Value`] differently ([`SERDE_JSON_TOKEN`]), so that
-/// [`parse_raw`] leaves such a document to [`Dropped`], which reads it as
-/// [`Value`] does.
+/// [`parse_container`] leaves such a document to [`Dropped`].
 struct SyntaxKey;
 
 impl<'de> Deserialize<'de> for SyntaxKey {
@@ -581,7 +593,8 @@ impl<'de> Visitor<'de> for SyntaxKeyVisitor {
 }
 
 /// An attribute value read as a [`Value`] reads it, without keeping
-/// anything ([`Skip`]).
+/// anything, except that an object whose first key is [`RAW_VALUE_TOKEN`](crate::container::RAW_VALUE_TOKEN)
+/// is refused ([`Skip`]).
 struct Dropped;
 
 impl<'de> Deserialize<'de> for Dropped {
