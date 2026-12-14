@@ -331,6 +331,17 @@ browser-new-basement = -{ $number } Basement
 # Beside the element under the cursor in a plan; $name: the element's name,
 # for example W-1; $kind: its kind, for example Wall.
 view-plan-hover = { $name } · { $kind }
+# Below view-plan-hover for a locked element (ELM-013): the element itself
+# is locked, its layer is, or both are; $layer: the layer's name.
+view-plan-hover-locked = Locked
+view-plan-hover-locked-layer = Locked by layer “{ $layer }”
+view-plan-hover-locked-both = Locked, and layer “{ $layer }” is locked too
+# Below view-plan-hover when several elements lie under the cursor
+# (SEL-001): $index: the highlighted one's place, counted from one; $count:
+# how many there are; $key: the key that highlights the next, such as Tab.
+view-plan-hover-cycle = { $index }/{ $count } · { $key } for next
+# As view-plan-hover-cycle when no key is bound to cycling.
+view-plan-hover-place = { $index }/{ $count }
 # The accessible name of the inline editor of a text in a plan (ANN-007).
 view-plan-text-editor = Text
 # Shown in a 3D view when the computer has no usable graphics adapter.

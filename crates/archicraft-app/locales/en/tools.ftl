@@ -78,6 +78,11 @@ tool-area-mode-fully = Fully inside
 tool-area-mode-partially = Partially inside
 tool-area-mode-direction = By direction
 
+## What clicks of the Select tool pick in plan views (SEL-002).
+
+tool-pick-edges-nodes = Pick edges and nodes only
+tool-pick-edges-nodes-hint = Clicks select elements by their edges and nodes only, not inside their bodies
+
 ## Contour detection of the wall and slab tools (INP-018): the prompts of its
 ## pick step as prompt-contour-*, its key hints and the hint of the held key
 ## on the tools' first point as prompt-contour-key-*.

@@ -394,6 +394,7 @@ enum Unit {
     Measure(MeasureMode),
     AreaShape,
     AreaMode,
+    PickEdgesNodes,
     Division,
     Empty,
     Summary,
@@ -413,7 +414,7 @@ impl Unit {
     /// derived values | Settings….
     fn group(self) -> u8 {
         match self {
-            Unit::Mode(_) | Unit::Measure(_) | Unit::AreaShape | Unit::AreaMode => 0,
+            Unit::Mode(_) | Unit::Measure(_) | Unit::AreaShape | Unit::AreaMode | Unit::PickEdgesNodes => 0,
             Unit::Division => 1,
             Unit::Empty | Unit::Summary => 2,
             Unit::Group(_) => 3,
@@ -461,7 +462,7 @@ fn modes(kind: ToolKind) -> Vec<CommandId> {
 
 /// The strip's units in their order (UI-002): the active tool's methods and
 /// its division, or, with nothing selected, the Select tool's area selection
-/// options, then what is edited, its group, name and home storey, its
+/// and picking options, then what is edited, its group, name and home storey, its
 /// fields by group, its lock and snap toggles, its derived values and the
 /// Settings button.
 fn units(ws: &Workspace, editing: Option<&Editing>, visible: &[&'static FieldSpec], derived: usize) -> Vec<Unit> {
@@ -474,11 +475,11 @@ fn units(ws: &Workspace, editing: Option<&Editing>, visible: &[&'static FieldSpe
         units.push(Unit::Division);
     }
     let Some(editing) = editing else {
-        // SEL-003: the Select tool's own settings, its area selection's shape
-        // and mode, while nothing is selected; a selection shows its values
-        // instead (UI-002).
+        // SEL-003, SEL-002: the Select tool's own settings, its area
+        // selection's shape and mode and what clicks pick, while nothing is
+        // selected; a selection shows its values instead (UI-002).
         if ws.tool.kind == ToolKind::Select {
-            units.extend([Unit::AreaShape, Unit::AreaMode]);
+            units.extend([Unit::AreaShape, Unit::AreaMode, Unit::PickEdgesNodes]);
         }
         units.push(Unit::Empty);
         return units;
@@ -613,6 +614,7 @@ fn draw_unit(ui: &mut Ui, ws: &mut Workspace, st: &mut StripState<'_>, unit: Uni
         Unit::Division => division(ui, ws),
         Unit::AreaShape => area_shape(ui, ws),
         Unit::AreaMode => area_mode(ui, ws),
+        Unit::PickEdgesNodes => pick_edges_nodes(ui, ws),
         Unit::Empty => {
             ui.label(egui::RichText::new(tr!("dlg-properties-nothing-selected")).weak());
         }
@@ -895,6 +897,18 @@ fn area_mode(ui: &mut Ui, ws: &mut Workspace) {
     let modes = CONTAINMENTS.map(|mode| (mode, containment_label(mode)));
     if let Some(picked) = widgets::choice(ui, Id::new("area-mode"), Some(&ws.prefs.area_mode), &modes, 130.0) {
         ws.prefs.area_mode = picked;
+        ws.requests.push(Request::SavePreferences);
+    }
+}
+
+/// The Select tool's option that limits picking in plan views to edges and
+/// nodes (SEL-002), kept in the preferences.
+fn pick_edges_nodes(ui: &mut Ui, ws: &mut Workspace) {
+    if ui
+        .checkbox(&mut ws.prefs.pick_edges_and_nodes_only, tr!("tool-pick-edges-nodes"))
+        .on_hover_text(tr!("tool-pick-edges-nodes-hint"))
+        .changed()
+    {
         ws.requests.push(Request::SavePreferences);
     }
 }

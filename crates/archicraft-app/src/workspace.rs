@@ -880,7 +880,9 @@ mod tests {
     /// What a click at `world` in the plan of `storey` picks.
     fn plan_pick(ws: &mut Workspace, storey: StoreyId, world: DVec2) -> Vec<ElementId> {
         let plan = ws.doc.plan(storey);
-        crate::views::plan::pick(ws, &plan, (&[], &[]), world, egui::Pos2::ZERO, 0.05)
+        let tolerance = archicraft_geometry::plan::PickTolerance { line: 0.05, node: 0.05 };
+        let mode = archicraft_geometry::plan::PickMode::BodiesEdgesNodes;
+        crate::views::plan::pick(ws, &plan, (&[], &[]), (world, egui::Pos2::ZERO), tolerance, mode)
     }
 
     /// What a ray straight down onto `(x, y)` picks in the 3D view `view`.
