@@ -62,6 +62,15 @@ dlg-properties-selected = { $count_text } { $what } selected
 # locked.
 dlg-properties-selected-editable = { $count_text } { $what } selected, { $editable_text } editable
 dlg-properties-all-locked = The selected elements are locked.
+# Next to the Locked toggle when the only selected element is locked
+# (ELM-013); $name: the element's name.
+dlg-properties-locked-element = { $name } is locked.
+# As dlg-properties-locked-element when the selected elements are on a
+# locked layer and not locked themselves; $layer: the layer's name.
+dlg-properties-locked-layer = On locked layer “{ $layer }”.
+# As dlg-properties-locked-element when the element and its layer are both
+# locked; $name: the element's name; $layer: the layer's name.
+dlg-properties-locked-both = { $name } is locked, on locked layer “{ $layer }”.
 dlg-properties-name = Name
 dlg-properties-home-storey = Home storey
 dlg-properties-locked-toggle = Locked

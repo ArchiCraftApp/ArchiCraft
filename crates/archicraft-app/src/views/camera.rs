@@ -298,6 +298,22 @@ impl Camera3d {
         }
     }
 
+    /// The screen point of the model point `p` in the viewport `rect`, as
+    /// the renderer projects it; `None` for a point behind the eye of a
+    /// perspective camera. The inverse of [`Camera3d::ray`].
+    pub fn to_screen(&self, rect: Rect, p: DVec3) -> Option<Pos2> {
+        let aspect = f64::from(rect.width() / rect.height().max(1.0));
+        let clip = self.projection_matrix(aspect, self.distance) * self.view_matrix(DVec3::ZERO) * p.extend(1.0);
+        if clip.w <= f64::EPSILON {
+            return None;
+        }
+        let (ndc_x, ndc_y) = (clip.x / clip.w, clip.y / clip.w);
+        Some(Pos2::new(
+            rect.left() + ((ndc_x + 1.0) / 2.0) as f32 * rect.width(),
+            rect.top() + ((1.0 - ndc_y) / 2.0) as f32 * rect.height(),
+        ))
+    }
+
     /// The pick ray through a screen point: origin and unit direction.
     pub fn ray(&self, rect: Rect, p: Pos2) -> (DVec3, DVec3) {
         let ndc_x = f64::from((p.x - rect.left()) / rect.width().max(1.0)) * 2.0 - 1.0;
@@ -320,6 +336,29 @@ mod tests {
 
     fn rect() -> Rect {
         Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))
+    }
+
+    /// ELM-013: a model point projected to the screen lies on the pick ray
+    /// through that screen point, in both projections; a point behind the
+    /// eye of a perspective camera has no screen point.
+    #[test]
+    fn a_projected_point_lies_on_its_pick_ray() {
+        for projection in [Projection::Perspective, Projection::Parallel] {
+            let camera = Camera3d::new(projection);
+            for p in [camera.target, DVec3::new(0.0, 0.0, 0.0), DVec3::new(8.0, -2.0, 3.0)] {
+                let s = camera.to_screen(rect(), p).expect("in front of the eye");
+                let (origin, dir) = camera.ray(rect(), s);
+                let off_ray = (p - origin).cross(dir).length();
+                assert!(off_ray < 1e-3, "{projection:?}: {p} is {off_ray} m off the ray");
+            }
+            assert_eq!(
+                camera.to_screen(rect(), camera.target).map(|s| s.round()),
+                Some(rect().center())
+            );
+        }
+        let camera = Camera3d::new(Projection::Perspective);
+        let behind = camera.eye() + camera.back() * 5.0;
+        assert_eq!(camera.to_screen(rect(), behind), None);
     }
 
     #[test]
