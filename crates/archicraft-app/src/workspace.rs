@@ -14,7 +14,7 @@ use crate::document::Document;
 use crate::input::{Frame2d, InputConsumer, PointInput, SnapIndex};
 use crate::persistence::prefs::Preferences;
 use crate::region::SelectionRegion;
-use crate::tools::{TextEditor, ToolKind, ToolState, UserOriginTool};
+use crate::tools::{MoveRegionTool, TextEditor, ToolKind, ToolState, UserOriginTool};
 use crate::tr;
 use crate::views::filter::{AcceptAll, ViewFilter};
 use crate::views::plan::PlanViewState;
@@ -71,6 +71,8 @@ pub enum Consumer {
     Tool,
     /// Placing the user origin (INP-014).
     UserOrigin(UserOriginTool),
+    /// Moving the selection region (SEL-005).
+    MoveRegion(MoveRegionTool),
 }
 
 impl Consumer {
@@ -79,6 +81,7 @@ impl Consumer {
         match self {
             Consumer::Tool => tool,
             Consumer::UserOrigin(origin) => origin,
+            Consumer::MoveRegion(region) => region,
         }
     }
 
@@ -87,6 +90,7 @@ impl Consumer {
         match self {
             Consumer::Tool => tool,
             Consumer::UserOrigin(origin) => origin,
+            Consumer::MoveRegion(region) => region,
         }
     }
 
@@ -95,6 +99,7 @@ impl Consumer {
         match self {
             Consumer::Tool => tool.input_storey(),
             Consumer::UserOrigin(origin) => origin.storey,
+            Consumer::MoveRegion(region) => region.storey,
         }
     }
 }
@@ -148,6 +153,10 @@ pub struct Workspace {
     /// all takes only what lies in it (SEL-004). Workspace state in model
     /// coordinates, neither saved nor an undo step.
     pub selection_region: Option<SelectionRegion>,
+    /// The elements in the selection region, kept with the region and the
+    /// model revision they were found for, so that they are found again
+    /// only when either changes (SEL-005).
+    region_members: Option<(SelectionRegion, u64, Vec<ElementId>)>,
     /// The view filter of each pane that has one (SEL-007); the others
     /// accept every element. Kept here rather than in the panes' states,
     /// which a pane takes out of the workspace while it runs its frame.
@@ -200,6 +209,7 @@ impl Workspace {
             input: PointInput::default(),
             selection: Selection::new(),
             selection_region: None,
+            region_members: None,
             view_filters: HashMap::new(),
             groups_suspended: false,
             hover: None,
@@ -230,6 +240,7 @@ impl Workspace {
         self.frames = InputFrames::default();
         self.selection = Selection::new();
         self.selection_region = None;
+        self.region_members = None;
         self.view_filters.clear();
         self.hover = None;
         self.hover_3d = None;
@@ -342,9 +353,10 @@ impl Workspace {
     }
 
     /// Whether the plan views take points rather than select: a drawing
-    /// tool or a transient consumer is active.
+    /// tool or a transient consumer is active. The selection region tool
+    /// draws its region as an area selection does (SEL-005).
     pub fn takes_points(&self) -> bool {
-        self.active_consumer != Consumer::Tool || self.tool.kind != ToolKind::Select
+        self.active_consumer != Consumer::Tool || !matches!(self.tool.kind, ToolKind::Select | ToolKind::Region)
     }
 
     /// Starts placing the user origin (INP-014). The tool and its points
@@ -380,6 +392,71 @@ impl Workspace {
             self.end_consumer();
             self.info(tr!("status-user-origin-placed"));
         }
+        if let Consumer::MoveRegion(tool) = &self.active_consumer
+            && let Some(by) = tool.moved()
+        {
+            if let Some(region) = &mut self.selection_region {
+                region.translate(by);
+            }
+            self.end_consumer();
+        }
+    }
+
+    /// Starts moving the selection region by two points or a typed distance
+    /// (SEL-005); the tool and its points wait meanwhile. Does nothing
+    /// without a region.
+    pub fn move_region(&mut self) {
+        if let Some(region) = &self.selection_region {
+            self.active_consumer = Consumer::MoveRegion(MoveRegionTool::new(region.shape.corners()));
+            self.input = PointInput::default();
+        }
+    }
+
+    /// Removes the selection region (SEL-005); select all and Delete act on
+    /// the view and the selection again. Returns whether there was one.
+    pub fn remove_region(&mut self) -> bool {
+        if matches!(self.active_consumer, Consumer::MoveRegion(_)) {
+            self.end_consumer();
+        }
+        self.selection_region.take().is_some()
+    }
+
+    /// The elements in the selection region (SEL-005,
+    /// [`SelectionRegion::members`]), none without one. They are found again
+    /// only when the region or the model changed.
+    pub fn region_members(&mut self) -> Vec<ElementId> {
+        let Some(region) = &self.selection_region else {
+            return Vec::new();
+        };
+        let revision = self.doc.project.revision;
+        if let Some((cached, at, members)) = &self.region_members
+            && cached == region
+            && *at == revision
+        {
+            return members.clone();
+        }
+        let region = region.clone();
+        let members = region.members(&mut self.doc);
+        self.region_members = Some((region, revision, members.clone()));
+        members
+    }
+
+    /// What an edit command acts on (SEL-005): with a selection region the
+    /// elements in it that the active pane lets select (SEL-007), and of
+    /// them only the selected ones while something is selected; without a
+    /// region the selection. Locked elements are among them: the command
+    /// keeps them through [`Workspace::editable_subset`] (ELM-013).
+    pub fn command_subject(&mut self) -> Vec<ElementId> {
+        if self.selection_region.is_none() {
+            return self.selected_ids();
+        }
+        let pane = self.active_pane;
+        let members = self.region_members();
+        members
+            .into_iter()
+            .filter(|id| self.selectable(*id, pane))
+            .filter(|id| self.selection.is_empty() || self.selection.contains_element(*id))
+            .collect()
     }
 
     /// Moves the wall tool's reference line to its next location (WAL-007). The tool defaults are part of the
@@ -698,9 +775,18 @@ impl Workspace {
         self.groups_suspended = !self.groups_suspended;
     }
 
-    /// Deletes the selected elements that are editable (ELM-013).
+    /// Deletes the editable elements of the [command subject](Self::command_subject)
+    /// as one undo step: the selection, or what lies in the selection region
+    /// (SEL-005). Locked elements stay, and the status line names them beside
+    /// the deleted ones (ELM-013); with nothing in the region it says so and
+    /// nothing changes.
     pub fn delete_selection(&mut self) {
-        let (ids, reasons) = self.editable_subset(&self.selected_ids());
+        let subject = self.command_subject();
+        if subject.is_empty() && self.selection_region.is_some() {
+            self.error(tr!("status-nothing-in-region"));
+            return;
+        }
+        let (ids, reasons) = self.editable_subset(&subject);
         let locked = reasons.len();
         if ids.is_empty() {
             if locked > 0 {
@@ -711,11 +797,12 @@ impl Workspace {
         if self.execute(Command::DeleteElements(ids)) {
             self.selection.clear();
             if locked > 0 {
-                self.info(tr!(
+                let kept = tr!(
                     "status-locked-not-deleted",
                     count = locked,
                     count_text = self.count_text(locked),
-                ));
+                );
+                self.info(format!("{kept} {}", reasons.join(" ")));
             }
         }
     }
@@ -732,17 +819,17 @@ impl Workspace {
     pub fn select_all(&mut self) {
         let kind = self.tool.kind.element_kind();
         let pane = self.active_pane;
-        let shown: Vec<ElementId> = match (&self.selection_region, pane) {
-            (Some(region), _) => region.members(&mut self.doc),
-            (None, Some(Pane::Plan(storey))) => crate::views::plan::plan_contents_in(&mut self.doc, storey, None),
-            (None, Some(Pane::View3d(_))) => {
+        let shown: Vec<ElementId> = match pane {
+            _ if self.selection_region.is_some() => self.region_members(),
+            Some(Pane::Plan(storey)) => crate::views::plan::plan_contents_in(&mut self.doc, storey, None),
+            Some(Pane::View3d(_)) => {
                 let elements = self.doc.project.elements.values();
                 elements
                     .filter(|e| e.kind.descriptor().has_body)
                     .map(|e| e.id)
                     .collect()
             }
-            (None, None) => self.doc.project.elements.keys().copied().collect(),
+            None => self.doc.project.elements.keys().copied().collect(),
         };
         let project = &self.doc.project;
         let ids: Vec<ElementId> = shown
@@ -852,11 +939,16 @@ mod tests {
             ws.selection = ids.into_iter().collect();
             ws.delete_selection();
             let expected = if locked == 1 {
-                "1 locked element was not deleted."
+                "1 locked element was not deleted. "
             } else {
-                "3 locked elements were not deleted."
+                "3 locked elements were not deleted. "
             };
-            assert_eq!(status_text(&ws), expected);
+            assert!(status_text(&ws).starts_with(expected), "{}", status_text(&ws));
+            assert_eq!(
+                status_text(&ws).matches(" is locked.").count(),
+                locked as usize,
+                "each is named"
+            );
         }
         ws.selection = ws.doc.project.elements.keys().copied().collect();
         ws.delete_selection();

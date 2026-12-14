@@ -78,6 +78,21 @@ tool-area-mode-fully = Fully inside
 tool-area-mode-partially = Partially inside
 tool-area-mode-direction = By direction
 
+## The selection region (SEL-005): the Selection region tool's prompt and
+## its option 'Storeys', and the prompts of moving the region with their key
+## hints as prompt-move-region-key-*.
+
+prompt-region = Selection region: drag or click the region's shape; Alt-drag its outline to move it
+tool-region-storeys = Storeys
+tool-region-storeys-hint = The storeys the selection region covers: the storey it is drawn on, or all
+tool-region-storeys-current = Current
+tool-region-storeys-all = All
+prompt-move-region-base = Move region: click the base point
+prompt-move-region-target = Move region: click the target point or type a distance
+prompt-move-region-key-next-field = moves to the next field
+prompt-move-region-key-constrain = constrains angles
+prompt-move-region-key-cancel = cancels the step
+
 ## What clicks of the Select tool pick in plan views (SEL-002).
 
 tool-pick-edges-nodes = Pick edges and nodes only

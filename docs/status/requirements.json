@@ -1306,7 +1306,7 @@
       "section": "4.7",
       "status": "done",
       "remaining_effort": "none",
-      "evidence": "Done: Workspace::select_all (crates/archicraft-app/src/workspace.rs) takes the active tool's kind through ToolKind::element_kind (every kind with the Select and Measure tools), limited to what the active view shows: in a plan pane what its plan draws plus its texts (views::plan::plan_contents_in), in a 3D pane every element with a body, as the 3D view draws no texts; with a selection region (Workspace::selection_region, crates/archicraft-app/src/region.rs) the elements partially inside it on its storeys instead (SelectionRegion::members, PlanDrawing::in_shape with partial containment, texts by their anchor). Groups (ELM-015) and the active pane's view filter (SEL-007) keep applying. The region itself is drawn by the selection region tool (SEL-005, archicraft-7cbh.1). Test: `select_all_with_the_wall_tool_takes_the_walls_of_the_active_plan`, `select_all_with_the_select_tool_takes_every_kind_of_the_active_view`, `a_selection_region_limits_select_all`, `select_all_in_a_region_keeps_the_view_filter`, `a_view_filter_keeps_its_pane_from_selecting_what_it_hides` (workspace.rs).",
+      "evidence": "Done: Workspace::select_all (crates/archicraft-app/src/workspace.rs) takes the active tool's kind through ToolKind::element_kind (every kind with the Select and Measure tools), limited to what the active view shows: in a plan pane what its plan draws plus its texts (views::plan::plan_contents_in), in a 3D pane every element with a body, as the 3D view draws no texts; with a selection region (Workspace::selection_region, crates/archicraft-app/src/region.rs) the elements partially inside it on its storeys instead (SelectionRegion::members, PlanDrawing::in_shape with partial containment, texts by their anchor). Groups (ELM-015) and the active pane's view filter (SEL-007) keep applying. The selection region tool draws the region (SEL-005, tests/region.rs `select_all_and_delete_act_on_the_region`). Test: `select_all_with_the_wall_tool_takes_the_walls_of_the_active_plan`, `select_all_with_the_select_tool_takes_every_kind_of_the_active_view`, `a_selection_region_limits_select_all`, `select_all_in_a_region_keeps_the_view_filter`, `a_view_filter_keeps_its_pane_from_selecting_what_it_hides` (workspace.rs).",
       "gap": "",
       "depends_on": []
     },
@@ -1324,10 +1324,10 @@
       "id": "SEL-005",
       "priority": "S",
       "section": "4.7",
-      "status": "missing",
-      "remaining_effort": "L",
+      "status": "partial",
+      "remaining_effort": "M",
       "evidence": "",
-      "gap": "Whole requirement: persistent, movable, removable selection region covering current or all storeys, limiting select-all and edit commands, stretching nodes when moved.",
+      "gap": "The Selection region tool (ToolKind::Region, tool.region, after Select in the toolbox, no key as Appendix D.8 reserves none) draws Workspace::selection_region with the area selection's shapes (views/plan.rs); the region stays across tool changes, is drawn as a thick dashed outline with a light tint on its storeys and marks the elements partially inside it with dashed outlines (PlanViewState::region_marked, Workspace::region_members, cached per region and model revision). The option Storeys: Current / All (Preferences::region_storeys) sets the storeys it covers. Move region (edit.move-region, MoveRegionTool: two points or a typed distance) and an Alt-drag of its outline move it, Remove selection region (edit.remove-region) and Esc with the region tool remove it; none touches the model. Select all (SEL-004) and Delete act on Workspace::command_subject: the elements in the region, intersected with a selection; Delete keeps locked ones and names them, and with nothing inside reports it. Tests: tests/region.rs, `a_region_moves_and_is_hit_on_its_outline` (region.rs), `moving_the_region_takes_a_base_and_a_target_point` (tools/region.rs). Missing: the limits of the other edit commands (transforms, copy, property edits), the region's outline in 3D views and Move stretching the nodes inside the region (archicraft-7cbh.2).",
       "depends_on": []
     },
     {

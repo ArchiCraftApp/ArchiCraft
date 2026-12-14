@@ -21,6 +21,7 @@ use super::strip::{Place, UnitKey};
 use super::widgets::{self, Edited, common};
 use crate::commands::{self, CommandCtx, CommandId, Origin, Registry, Target};
 use crate::input::{DivisionMode, DivisionScope, EQUAL_PARTS};
+use crate::region::RegionStoreys;
 use crate::tools::{ColumnMode, MeasureMode, SlabMode, SpaceMode, ToolKind, WallMode};
 use crate::tr;
 use crate::views::area::{AreaShape, CONTAINMENTS};
@@ -432,6 +433,7 @@ enum Unit {
     AreaShape,
     AreaMode,
     PickEdgesNodes,
+    RegionStoreys,
     Division,
     Empty,
     Summary,
@@ -451,7 +453,12 @@ impl Unit {
     /// derived values | Settings….
     fn group(self) -> u8 {
         match self {
-            Unit::Mode(_) | Unit::Measure(_) | Unit::AreaShape | Unit::AreaMode | Unit::PickEdgesNodes => 0,
+            Unit::Mode(_)
+            | Unit::Measure(_)
+            | Unit::AreaShape
+            | Unit::AreaMode
+            | Unit::PickEdgesNodes
+            | Unit::RegionStoreys => 0,
             Unit::Division => 1,
             Unit::Empty | Unit::Summary => 2,
             Unit::Group(_) => 3,
@@ -493,7 +500,7 @@ fn modes(kind: ToolKind) -> Vec<CommandId> {
         ToolKind::Space => SpaceMode::ALL.map(commands::tools::space_mode).to_vec(),
         ToolKind::Column => ColumnMode::ALL.map(commands::tools::column_mode).to_vec(),
         // ANN-007: the anchor snaps like any point, with the division.
-        ToolKind::Text | ToolKind::Measure | ToolKind::Select => Vec::new(),
+        ToolKind::Text | ToolKind::Measure | ToolKind::Select | ToolKind::Region => Vec::new(),
     }
 }
 
@@ -508,7 +515,11 @@ fn units(ws: &Workspace, editing: Option<&Editing>, visible: &[&'static FieldSpe
         // MEA-001: a new mode starts a new measurement.
         units.extend(MeasureMode::ALL.map(Unit::Measure));
     }
-    if ws.tool.kind != ToolKind::Select {
+    if ws.tool.kind == ToolKind::Region {
+        // SEL-005: the region's shape, the Select tool's area shape, and
+        // the storeys it covers, whatever is selected.
+        units.extend([Unit::AreaShape, Unit::RegionStoreys]);
+    } else if ws.tool.kind != ToolKind::Select {
         units.push(Unit::Division);
     }
     let Some(editing) = editing else {
@@ -549,6 +560,7 @@ fn key(unit: Unit, ws: &Workspace, st: &StripState<'_>) -> UnitKey {
         Unit::Division => format!("division:{}", division_label(ws.prefs.input.division)),
         Unit::AreaShape => format!("area-shape:{}", area_shape_label(ws.prefs.area_shape)),
         Unit::AreaMode => format!("area-mode:{}", containment_label(ws.prefs.area_mode)),
+        Unit::RegionStoreys => format!("region-storeys:{}", region_storeys_label(ws.prefs.region_storeys)),
         Unit::Summary => format!("summary:{}", st.summary),
         Unit::Group(group) => format!("group:{}", ws.doc.project.group(group).map_or("", |g| g.name.as_str())),
         Unit::Field(spec) => format!("field:{}", spec.key),
@@ -653,6 +665,7 @@ fn draw_unit(ui: &mut Ui, ws: &mut Workspace, st: &mut StripState<'_>, unit: Uni
         Unit::AreaShape => area_shape(ui, ws),
         Unit::AreaMode => area_mode(ui, ws),
         Unit::PickEdgesNodes => pick_edges_nodes(ui, ws),
+        Unit::RegionStoreys => region_storeys(ui, ws),
         Unit::Empty => {
             ui.label(egui::RichText::new(tr!("dlg-properties-nothing-selected")).weak());
         }
@@ -935,6 +948,31 @@ fn area_mode(ui: &mut Ui, ws: &mut Workspace) {
     let modes = CONTAINMENTS.map(|mode| (mode, containment_label(mode)));
     if let Some(picked) = widgets::choice(ui, Id::new("area-mode"), Some(&ws.prefs.area_mode), &modes, 130.0) {
         ws.prefs.area_mode = picked;
+        ws.requests.push(Request::SavePreferences);
+    }
+}
+
+/// The name of a selection region's storeys in the region tool's control.
+fn region_storeys_label(storeys: RegionStoreys) -> String {
+    match storeys {
+        RegionStoreys::Current => tr!("tool-region-storeys-current"),
+        RegionStoreys::All => tr!("tool-region-storeys-all"),
+    }
+}
+
+/// The selection region tool's option 'Storeys' (SEL-005), kept in the
+/// preferences: the storeys the next region covers, and the drawn region
+/// takes it too.
+fn region_storeys(ui: &mut Ui, ws: &mut Workspace) {
+    ui.label(tr!("tool-region-storeys"))
+        .on_hover_text(tr!("tool-region-storeys-hint"));
+    let options = RegionStoreys::ALL.map(|storeys| (storeys, region_storeys_label(storeys)));
+    let current = ws.prefs.region_storeys;
+    if let Some(picked) = widgets::choice(ui, Id::new("region-storeys"), Some(&current), &options, 110.0) {
+        ws.prefs.region_storeys = picked;
+        if let Some(region) = &mut ws.selection_region {
+            region.storeys = picked;
+        }
         ws.requests.push(Request::SavePreferences);
     }
 }

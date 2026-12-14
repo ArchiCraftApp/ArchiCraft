@@ -117,6 +117,7 @@ status-orbit-pivot-set = Orbit pivot set
 # Exterior face (WAL-007).
 status-wall-reference-line = Wall reference line: { $location }
 status-selection-locked = The selected elements are locked.
+status-nothing-in-region = Nothing inside the selection region
 # $count: the locked elements of the selection that stayed, for the plural;
 # $count_text: the same number in the user's number format.
 status-locked-not-deleted =
@@ -289,6 +290,7 @@ toolbox-modelling = Modelling
 toolbox-annotation-2d = 2D and annotation
 toolbox-view-tools = View tools
 toolbox-select = Select
+toolbox-region = Selection region
 toolbox-wall = Wall
 toolbox-slab = Slab
 toolbox-space = Space

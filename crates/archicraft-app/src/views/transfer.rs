@@ -101,10 +101,11 @@ impl TransferState {
 
 /// Whether the transfer gestures are free with `tool`: contour detection of
 /// the wall and slab tools takes Alt-click for its edge-only pick
-/// (INP-018), so a held gesture does nothing there; a latched mode still
+/// (INP-018), and the selection region tool Alt-drag to move its region
+/// (SEL-005), so a held gesture does nothing there; a latched mode still
 /// works.
 pub fn gestures_free(tool: &ToolState) -> bool {
-    !(tool.detecting() && matches!(tool.kind, ToolKind::Wall | ToolKind::Slab))
+    !(tool.detecting() && matches!(tool.kind, ToolKind::Wall | ToolKind::Slab)) && tool.kind != ToolKind::Region
 }
 
 /// Runs `mode` on the element `hit` that a click in any pane found
