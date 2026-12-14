@@ -27,7 +27,6 @@ use archicraft_model::command::DEFAULT_UNDO_LIMIT;
 use archicraft_model::kinds::{Anchor, Column, ColumnCut, CrossSection, VerticalLink};
 use archicraft_model::template::default_metric_project;
 use archicraft_model::units::{AngleUnit, LengthUnit, SlopeFormat};
-use archicraft_model::validate::{MIN_CORNER_ANGLE_DEG, MIN_EDGE_LENGTH};
 use archicraft_model::{
     DrawingScale, ElementKind, KindTag, MODEL_TOLERANCE, MaterialCategory, MaterialId, Project, ReferenceLine, Slab,
     SlabReference, TopLink, Wall,
@@ -131,8 +130,8 @@ const ROWS: &[Row] = &[
     row!("D.1 Plan cut plane; view range: bottom at the storey elevation, top at the next storey", elsewhere GEOMETRY),
     row!("D.1 Drawing scale: 1:100", |_| equal(DrawingScale::default().denominator(), 100)),
     row!("D.1 Model tolerance; repair thresholds: model tolerance 0.01 mm (NFR-ACC-003)", |_| close(MODEL_TOLERANCE, 0.000_01)),
-    row!("D.1 Model tolerance; repair thresholds: edges shorter than 0.1 mm (EDT-019)", |_| close(MIN_EDGE_LENGTH, 0.000_1)),
-    row!("D.1 Model tolerance; repair thresholds: sliver angles below 0.1° (EDT-019)", |_| close(MIN_CORNER_ANGLE_DEG, 0.1)),
+    row!("D.1 Model tolerance; repair thresholds: edges shorter than 0.1 mm (EDT-019)", |p| close(p.settings.repair.min_edge_length, 0.000_1)),
+    row!("D.1 Model tolerance; repair thresholds: sliver angles below 0.1° (EDT-019)", |p| close(p.settings.repair.min_corner_angle_deg, 0.1)),
     row!("D.1 Curve tessellation: 2 mm chord deviation (IFX-034)", |p| close(p.settings.tessellation.chord_deviation, 0.002)),
     row!("D.1 Curve tessellation: at most 10° per segment (IFX-034)", |p| close(p.settings.tessellation.max_angle_deg, 10.0)),
     row!("D.1 Curve tessellation: hence at least 36 segments per circle (IFX-034)", |p| equal(segments_per_circle(p), 36)),

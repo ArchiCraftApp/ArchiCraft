@@ -10,20 +10,34 @@ mod sweep;
 use glam::DVec2;
 
 use crate::element::{Element, TopLink};
+use crate::ids::ElementId;
 use crate::kinds::{BoundarySource, ReferenceLine, Slab, Space, VerticalLink, Wall};
 use crate::message::Message;
-use crate::outline::{Outline, Ring, point_bounds};
+use crate::outline::{EdgeData, NodeIndex, OUTER_RING, Outline, Ring, RingIndex, Vertex, point_bounds};
 use crate::profile::{ParametricShape, Profile, ProfileDimension, ProfileRegion, ProfileShape};
-use crate::project::Project;
+use crate::project::{Project, RepairThresholds};
 
 /// Geometric coincidence tolerance: 0.01 mm (NFR-ACC-003), defined in
 /// [`crate::tolerance`] and re-exported here for existing users.
 pub use crate::tolerance::MODEL_TOLERANCE;
 
-/// Edges shorter than this are removed or reported: 0.1 mm (EDT-019).
+/// Edges shorter than this are removed or reported: 0.1 mm (EDT-019). The
+/// default of [`RepairThresholds::min_edge_length`], and the fixed
+/// threshold of [`validate_ring`].
 pub const MIN_EDGE_LENGTH: f64 = 1e-4;
-/// Corners sharper than this are rejected as slivers: 0.1° (EDT-019).
+/// Corners sharper than this are slivers: 0.1° (EDT-019). The default of
+/// [`RepairThresholds::min_corner_angle_deg`], and the fixed threshold of
+/// [`validate_ring`], which rejects them.
 pub const MIN_CORNER_ANGLE_DEG: f64 = 0.1;
+/// The largest edge-length repair threshold a project may set: 10 mm
+/// (EDT-019). The smallest is the model tolerance.
+pub const MAX_REPAIR_EDGE_LENGTH: f64 = 0.01;
+/// The smallest sliver-angle repair threshold a project may set: 0.01°
+/// (EDT-019).
+pub const MIN_REPAIR_ANGLE_DEG: f64 = 0.01;
+/// The largest sliver-angle repair threshold a project may set: 5°
+/// (EDT-019).
+pub const MAX_REPAIR_ANGLE_DEG: f64 = 5.0;
 /// Model coordinates must stay within ±100 km of the project origin
 /// (NFR-ACC-001, NFR-ACC-004).
 pub const MAX_COORDINATE: f64 = 100_000.0;
@@ -187,8 +201,11 @@ fn check_coordinates(points: &[DVec2]) -> Result<(), Message> {
     Ok(())
 }
 
-/// Cleans and validates a closed ring (EDT-018). Returns the cleaned ring,
-/// counter-clockwise.
+/// Cleans and validates a closed ring (EDT-018) against the fixed
+/// thresholds [`MIN_EDGE_LENGTH`] and [`MIN_CORNER_ANGLE_DEG`], rejecting
+/// slivers rather than repairing them. Returns the cleaned ring,
+/// counter-clockwise. A thin wrapper of the ring steps of
+/// [`repair_outline`] for callers without project settings.
 pub fn validate_ring(ring: &[DVec2]) -> Result<Vec<DVec2>, Message> {
     let ring = prepare_ring(ring)?;
     // Edges that do not follow each other must not touch (NFR-SEC-003).
@@ -200,30 +217,286 @@ pub fn validate_ring(ring: &[DVec2]) -> Result<Vec<DVec2>, Message> {
 
 /// [`validate_ring`] up to the test for touching edges.
 fn prepare_ring(ring: &[DVec2]) -> Result<Vec<DVec2>, Message> {
-    check_coordinates(ring)?;
-    let mut ring = clean_ring(ring);
-    if ring.len() < 3 {
-        return Err(Message::new("model-error-polygon-points"));
-    }
-    let area = Ring::<()>::from_points(ring.iter().copied()).signed_area();
-    if area.abs() < MIN_EDGE_LENGTH * MIN_EDGE_LENGTH {
-        return Err(Message::new("model-error-polygon-area"));
-    }
-    if area < 0.0 {
-        ring.reverse();
-    }
-    let n = ring.len();
-    let min_angle = MIN_CORNER_ANGLE_DEG.to_radians();
-    for i in 0..n {
-        let prev = ring[(i + n - 1) % n];
-        let p = ring[i];
-        let next = ring[(i + 1) % n];
-        let angle = (prev - p).angle_to(next - p).abs();
-        if angle < min_angle {
-            return Err(Message::new("model-error-polygon-sliver").angle("min", min_angle));
+    let ring = Ring::<()>::from_points(ring.iter().copied());
+    let repaired = repair_ring(&ring, &RepairThresholds::default(), Slivers::Reject)?;
+    Ok(repaired.ring.points().collect())
+}
+
+/// What a repair of an outline did (EDT-018, EDT-019).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairKind {
+    /// This many vertices lay within the model tolerance of the vertex
+    /// before them and were merged into it (NFR-ACC-003).
+    MergedVertices(usize),
+    /// This many edges were shorter than
+    /// [`RepairThresholds::min_edge_length`] and collapsed onto their first
+    /// vertex.
+    ShortEdges(usize),
+    /// This many sliver spikes, corners sharper than
+    /// [`RepairThresholds::min_corner_angle_deg`], were removed.
+    Slivers(usize),
+}
+
+/// A repair [`repair_outline`] made to one ring of an outline: what it did,
+/// the nodes it removed and a message for the user (EDT-018, EDT-019).
+/// Repairs are reported, not stored: commands pass them on as notes of the
+/// transaction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Repair {
+    /// The element whose outline was repaired; `None` until a command
+    /// fills it in.
+    pub element: Option<ElementId>,
+    /// The repaired ring.
+    pub ring: RingIndex,
+    pub kind: RepairKind,
+    /// The indices of the removed nodes in the ring as it was given,
+    /// ascending, so the application can retarget a selection of parts.
+    pub removed: Vec<NodeIndex>,
+    pub message: Message,
+}
+
+/// What [`repair_ring`] does with a sliver corner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slivers {
+    /// Reject the ring, as [`validate_ring`] does.
+    Reject,
+    /// Remove the sliver's node while the ring keeps three nodes and an
+    /// area, as [`repair_outline`] does.
+    Remove,
+}
+
+/// A ring after [`repair_ring`]: counter-clockwise, and what was removed,
+/// by node index in the ring as given.
+struct RepairedRing<E> {
+    ring: Ring<E>,
+    merged: Vec<NodeIndex>,
+    short: Vec<NodeIndex>,
+    slivers: Vec<NodeIndex>,
+}
+
+/// The corner angle at node `i` of `nodes`, in radians, from 0 for a spike
+/// to π for a straight node.
+fn corner_angle<E>(nodes: &[(Vertex<E>, NodeIndex)], i: usize) -> f64 {
+    let n = nodes.len();
+    let p = nodes[i].0.point;
+    let prev = nodes[(i + n - 1) % n].0.point;
+    let next = nodes[(i + 1) % n].0.point;
+    (prev - p).angle_to(next - p).abs()
+}
+
+/// The signed area of `nodes`, positive counter-clockwise.
+fn nodes_area<E: EdgeData>(nodes: &[(Vertex<E>, NodeIndex)]) -> f64 {
+    Ring::<()>::from_points(nodes.iter().map(|(v, _)| v.point)).signed_area()
+}
+
+/// Removes node `i`: the edges before and after it merge into one, with
+/// [`EdgeData::merge`] of their data. Returns the node's index in the ring
+/// as given.
+fn remove_node<E: EdgeData>(nodes: &mut Vec<(Vertex<E>, NodeIndex)>, i: usize) -> NodeIndex {
+    let (vertex, origin) = nodes.remove(i);
+    let before = if i == 0 { nodes.len() - 1 } else { i - 1 };
+    let edge = &mut nodes[before].0.next;
+    edge.data = E::merge(&edge.data, &vertex.next.data);
+    origin
+}
+
+/// The ring steps of the repair pipeline (EDT-018, EDT-019): (1) the
+/// coordinate check, (2) merging vertices within the model tolerance and
+/// (3) removing edges shorter than the threshold, in one pass that keeps
+/// the earlier node of each pair, as [`clean_ring`] does, (4) the checks
+/// for three nodes and an area, (5) sliver corners, removed while the ring
+/// keeps them or rejected, and (6) the counter-clockwise orientation. The
+/// test for touching edges follows in the callers.
+fn repair_ring<E: EdgeData>(
+    ring: &Ring<E>,
+    thresholds: &RepairThresholds,
+    slivers: Slivers,
+) -> Result<RepairedRing<E>, Message> {
+    check_coordinates(&ring.points().collect::<Vec<_>>())?;
+    let min_edge = thresholds.min_edge_length.max(MODEL_TOLERANCE);
+    let mut merged = Vec::new();
+    let mut short = Vec::new();
+    let mut record = |origin: NodeIndex, distance: f64| {
+        if distance < MODEL_TOLERANCE {
+            merged.push(origin);
+        } else {
+            short.push(origin);
+        }
+    };
+    let mut nodes: Vec<(Vertex<E>, NodeIndex)> = Vec::with_capacity(ring.len());
+    for (i, vertex) in ring.vertices.iter().enumerate() {
+        let origin = NodeIndex::try_from(i).unwrap_or(NodeIndex::MAX);
+        match nodes.last_mut() {
+            Some((last, _)) if last.point.distance(vertex.point) < min_edge => {
+                record(origin, last.point.distance(vertex.point));
+                last.next.data = E::merge(&last.next.data, &vertex.next.data);
+            }
+            _ => nodes.push((vertex.clone(), origin)),
         }
     }
-    Ok(ring)
+    while nodes.len() > 1 && nodes[0].0.point.distance(nodes[nodes.len() - 1].0.point) < min_edge {
+        let distance = nodes[0].0.point.distance(nodes[nodes.len() - 1].0.point);
+        let last = nodes.len() - 1;
+        let origin = remove_node(&mut nodes, last);
+        record(origin, distance);
+    }
+    if nodes.len() < 3 {
+        return Err(Message::new("model-error-polygon-points"));
+    }
+    if nodes_area(&nodes).abs() < MIN_EDGE_LENGTH * MIN_EDGE_LENGTH {
+        return Err(Message::new("model-error-polygon-area"));
+    }
+    let min_angle = thresholds.min_corner_angle_deg.to_radians();
+    let sliver = || Message::new("model-error-polygon-sliver").angle("min", min_angle);
+    let mut removed_slivers = Vec::new();
+    // Removing a node changes the corners next to it, so the pass repeats
+    // until it finds no sliver.
+    loop {
+        let found = removed_slivers.len();
+        let mut i = 0;
+        while i < nodes.len() {
+            if corner_angle(&nodes, i) >= min_angle {
+                i += 1;
+                continue;
+            }
+            if slivers == Slivers::Reject {
+                return Err(sliver());
+            }
+            removed_slivers.push(remove_node(&mut nodes, i));
+            if nodes.len() < 3 || nodes_area(&nodes).abs() < MIN_EDGE_LENGTH * MIN_EDGE_LENGTH {
+                return Err(sliver());
+            }
+            i = i.saturating_sub(1);
+        }
+        if removed_slivers.len() == found {
+            break;
+        }
+    }
+    removed_slivers.sort_unstable();
+    let mut ring = Ring {
+        vertices: nodes.into_iter().map(|(vertex, _)| vertex).collect(),
+    };
+    ring.orient(true);
+    Ok(RepairedRing {
+        ring,
+        merged,
+        short,
+        slivers: removed_slivers,
+    })
+}
+
+/// The approximate place where the edges `ab` and `cd` touch: their
+/// crossing, or the end point of one closest to the other.
+fn touching_point(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> DVec2 {
+    let (r, s) = (b - a, d - c);
+    let denominator = r.perp_dot(s);
+    if denominator != 0.0 {
+        let t = (c - a).perp_dot(s) / denominator;
+        let u = (c - a).perp_dot(r) / denominator;
+        if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+            return a + r * t;
+        }
+    }
+    [(a, c, d), (b, c, d), (c, a, b), (d, a, b)]
+        .into_iter()
+        .map(|(p, start, end)| (p, point_segment_distance(p, start, end)))
+        .min_by(|x, y| x.1.total_cmp(&y.1))
+        .map_or(a, |(p, _)| p)
+}
+
+/// The repairs of one ring, one per kind that happened, with messages that
+/// name the thresholds.
+fn ring_repairs<E>(index: RingIndex, repaired: &RepairedRing<E>, thresholds: &RepairThresholds) -> Vec<Repair> {
+    let repair = |kind, removed: &Vec<NodeIndex>, message: Message| Repair {
+        element: None,
+        ring: index,
+        kind,
+        removed: removed.clone(),
+        message: message.count("count", removed.len()),
+    };
+    let mut repairs = Vec::new();
+    if !repaired.merged.is_empty() {
+        repairs.push(repair(
+            RepairKind::MergedVertices(repaired.merged.len()),
+            &repaired.merged,
+            Message::new("model-repair-merged-vertices"),
+        ));
+    }
+    if !repaired.short.is_empty() {
+        repairs.push(repair(
+            RepairKind::ShortEdges(repaired.short.len()),
+            &repaired.short,
+            Message::new("model-repair-short-edges").length("min", thresholds.min_edge_length),
+        ));
+    }
+    if !repaired.slivers.is_empty() {
+        repairs.push(repair(
+            RepairKind::Slivers(repaired.slivers.len()),
+            &repaired.slivers,
+            Message::new("model-repair-slivers").angle("min", thresholds.min_corner_angle_deg.to_radians()),
+        ));
+    }
+    repairs
+}
+
+/// Validates and repairs an outline on creation and on every edit
+/// (EDT-018, EDT-019): every ring goes through the ring steps of
+/// [`repair_ring`] with the project's `thresholds`, which merge vertices
+/// within the model tolerance, drop short edges (their data merged into
+/// the edge before by [`EdgeData::merge`]) and remove sliver spikes; then
+/// no ring may touch itself, and the holes must lie inside the outer ring
+/// without touching it or each other. A self-intersection is never
+/// repaired: the message names the ring and the approximate place. Other
+/// violations keep the messages of [`validate_slab_polygon`].
+///
+/// Returns the outline with the outer ring counter-clockwise and the holes
+/// clockwise, and a [`Repair`] for each kind of repair in each ring.
+pub fn repair_outline<E: EdgeData>(
+    outline: &Outline<E>,
+    thresholds: &RepairThresholds,
+) -> Result<(Outline<E>, Vec<Repair>), Message> {
+    let mut rings = Vec::with_capacity(outline.rings.len());
+    let mut repairs = Vec::new();
+    for (index, ring) in outline.indexed_rings() {
+        let in_hole = |e: Message| {
+            if index == OUTER_RING {
+                e
+            } else {
+                Message::new("model-error-hole").nested("reason", e)
+            }
+        };
+        let repaired = repair_ring(ring, thresholds, Slivers::Remove).map_err(in_hole)?;
+        let points: Vec<DVec2> = repaired.ring.points().collect();
+        let swept = sweep::Rings::new(&[&points]);
+        if let Err((e, f)) = sweep::nesting(&swept) {
+            let ((a, b), (c, d)) = (swept.segment(e), swept.segment(f));
+            let at = touching_point(a, b, c, d);
+            let message = if index == OUTER_RING {
+                Message::new("model-error-polygon-self-intersection-near")
+            } else {
+                Message::new("model-error-hole-self-intersection").count("number", usize::from(index))
+            };
+            return Err(message.length("x", at.x).length("y", at.y));
+        }
+        repairs.extend(ring_repairs(index, &repaired, thresholds));
+        rings.push((points, repaired.ring));
+    }
+    let Some((outer, holes)) = rings.split_first() else {
+        return Err(Message::new("model-error-polygon-points"));
+    };
+    if !holes.is_empty() {
+        let points: Vec<&[DVec2]> = rings.iter().map(|(points, _)| points.as_slice()).collect();
+        check_holes(&points)?;
+    }
+    let mut out = Outline {
+        rings: std::iter::once(outer.1.clone())
+            .chain(holes.iter().map(|(_, ring)| ring.clone()))
+            .collect(),
+    };
+    for hole in out.rings.iter_mut().skip(1) {
+        hole.reverse();
+    }
+    Ok((out, repairs))
 }
 
 /// Validates a slab outline with holes. Returns the outline counter-clockwise
@@ -250,7 +523,23 @@ pub fn validate_slab_polygon(
         return Ok((outline, holes));
     }
     let rings: Vec<&[DVec2]> = std::iter::once(&outline).chain(&holes).map(Vec::as_slice).collect();
-    let rings = sweep::Rings::new(&rings);
+    check_holes(&rings)?;
+    let holes = holes
+        .into_iter()
+        .map(|mut hole| {
+            hole.reverse();
+            hole
+        })
+        .collect();
+    Ok((outline, holes))
+}
+
+/// Checks how the holes lie (SLB-003): `rings` are the outer ring and the
+/// holes, each valid on its own and counter-clockwise. No hole may touch
+/// the outer ring or lie outside it, and no two holes may touch or lie in
+/// each other.
+fn check_holes(rings: &[&[DVec2]]) -> Result<(), Message> {
+    let rings = sweep::Rings::new(rings);
     // Ring 0 is the outline, ring i the hole i - 1.
     let parents = sweep::nesting(&rings).map_err(|(e, f)| {
         Message::new(if rings.ring(e) == 0 || rings.ring(f) == 0 {
@@ -268,14 +557,7 @@ pub fn validate_slab_polygon(
     if parents[1..].iter().any(|&parent| parent != Some(0)) {
         return Err(Message::new("model-error-holes-overlap"));
     }
-    let holes = holes
-        .into_iter()
-        .map(|mut hole| {
-            hole.reverse();
-            hole
-        })
-        .collect();
-    Ok((outline, holes))
+    Ok(())
 }
 
 /// Checks a wall or slab thickness against [`MIN_THICKNESS`] and
@@ -345,17 +627,30 @@ pub fn check_vertical_link(link: &VerticalLink) -> Result<(), Message> {
 }
 
 /// Range checks for a slab, returning the slab with a normalised polygon:
-/// its outline's rings validated by [`validate_slab_polygon`], ring 0 as the
-/// outline and the others as holes.
+/// its outline repaired with the default thresholds of Appendix D.1, see
+/// [`repair_slab`].
 pub fn validate_slab(slab: &Slab) -> Result<Slab, Message> {
+    repair_slab(slab, &RepairThresholds::default()).map(|(slab, _)| slab)
+}
+
+/// Range checks for a slab, returning the slab with its outline validated
+/// and repaired by [`repair_outline`] with the project's `thresholds`, and
+/// the repairs (EDT-018, EDT-019). The outline has at most
+/// [`MAX_SLAB_POINTS`] points (NFR-SEC-003).
+pub fn repair_slab(slab: &Slab, thresholds: &RepairThresholds) -> Result<(Slab, Vec<Repair>), Message> {
     check_thickness(slab.thickness)?;
     check_offset(slab.offset, "model-error-slab-offset-range")?;
-    let (outer, holes) = slab.outline.to_points();
-    let (outer, holes) = validate_slab_polygon(&outer, &holes)?;
-    Ok(Slab {
-        outline: Outline::from_point_rings(std::iter::once(outer).chain(holes)),
-        ..slab.clone()
-    })
+    if slab.outline.node_count() > MAX_SLAB_POINTS {
+        return Err(Message::new("model-error-slab-points").count("max", MAX_SLAB_POINTS));
+    }
+    let (outline, repairs) = repair_outline(&slab.outline, thresholds)?;
+    Ok((
+        Slab {
+            outline,
+            ..slab.clone()
+        },
+        repairs,
+    ))
 }
 
 /// Range checks for a space (SPC-001), returning the space with a
@@ -667,13 +962,20 @@ fn grid_regions(regions: &[ProfileRegion], origin: DVec2) -> Vec<overlap::GridRe
 /// success, returns the element with normalised geometry. An element without
 /// a body has no height to check: its extent is flat by design (ANN-002).
 pub fn validate_element(project: &Project, element: &Element) -> Result<Element, Message> {
-    let element = validate_prototype(project, element)?;
+    validate_element_repairing(project, element).map(|(element, _)| element)
+}
+
+/// [`validate_element`] that also returns the repairs it made to the
+/// element's outlines with the project's repair thresholds (EDT-018,
+/// EDT-019), each naming the element. Commands pass them on as notes.
+pub fn validate_element_repairing(project: &Project, element: &Element) -> Result<(Element, Vec<Repair>), Message> {
+    let (element, repairs) = validate_prototype_repairing(project, element)?;
     element.kind.check_complete()?;
     match project.vertical_extent(&element) {
         Some((bottom, top)) if top - bottom < MIN_HEIGHT && element.kind.descriptor().has_body => {
             Err(Message::new("model-error-top-below-base"))
         }
-        _ => Ok(element),
+        _ => Ok((element, repairs)),
     }
 }
 
@@ -683,6 +985,12 @@ pub fn validate_element(project: &Project, element: &Element) -> Result<Element,
 /// ([`crate::kinds::Kind::check_complete`]). The extent must be
 /// determinable, so linked storeys must exist (ELM-006).
 pub fn validate_prototype(project: &Project, element: &Element) -> Result<Element, Message> {
+    validate_prototype_repairing(project, element).map(|(element, _)| element)
+}
+
+/// [`validate_prototype`] with the repairs, as
+/// [`validate_element_repairing`] returns them.
+fn validate_prototype_repairing(project: &Project, element: &Element) -> Result<(Element, Vec<Repair>), Message> {
     if element.name.trim().is_empty() {
         return Err(Message::new("model-error-element-name"));
     }
@@ -728,14 +1036,21 @@ pub fn validate_prototype(project: &Project, element: &Element) -> Result<Elemen
             .nested("type", Message::new(predefined.label_key()))
             .text("class", element.ifc_class.code()));
     }
+    let (kind, mut repairs) =
+        element
+            .kind
+            .validate_repairing(element.storey, &project.storeys, &project.settings.repair)?;
+    for repair in &mut repairs {
+        repair.element = Some(element.id);
+    }
     let element = Element {
-        kind: element.kind.validate(element.storey, &project.storeys)?,
+        kind,
         ..element.clone()
     };
     if project.vertical_extent(&element).is_none() {
         return Err(Message::new("model-error-vertical-extent"));
     }
-    Ok(element)
+    Ok((element, repairs))
 }
 
 #[cfg(test)]

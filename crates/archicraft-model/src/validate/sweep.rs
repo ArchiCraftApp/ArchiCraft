@@ -108,6 +108,11 @@ impl Rings {
         self.ring[e]
     }
 
+    /// The end points of edge `e`.
+    pub(super) fn segment(&self, e: usize) -> (DVec2, DVec2) {
+        (self.points[e], self.points[self.next[e]])
+    }
+
     /// The two edges that end at point `v`.
     fn edges_at(&self, v: usize) -> [usize; 2] {
         [self.prev[v], v]
