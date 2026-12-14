@@ -34,6 +34,46 @@ loop_dir() {
     printf '%s\n' "$d"
 }
 
+# The gate lock of this worktree (archicraft-zkg06): a symlink in the state dir whose target is the
+# PID of the gate.sh that holds it. Two gates in one worktree build the same target/ and clone
+# conformance/.ifc5 at once and break each other (linker errors, clone races), so gate.sh holds the
+# lock for its whole run and the Stop hook starts no gate while a live one holds it. Creating the
+# symlink takes the lock and records its owner in one atomic step (macOS has no flock).
+loop_gate_lock() { printf '%s/gate.lock\n' "$(loop_dir)"; }
+# gate.sh's exit status when another gate holds the lock.
+LOOP_GATE_BUSY=3
+
+# The PID of the live gate that holds this worktree's lock; fails when the lock is free or its
+# holder is gone: a gate killed by SIGKILL, whose PID is dead or by now another program's.
+loop_gate_holder() {
+    local pid
+    pid="$(readlink "$(loop_gate_lock)" 2>/dev/null)" && [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+    ps -ww -o command= -p "$pid" 2>/dev/null | grep -Eq '(^|[ /])gate\.sh( |$)' || return 1
+    printf '%s\n' "$pid"
+}
+
+# Takes this worktree's gate lock for the calling script ($$), or the lock of a holder that is gone;
+# fails, printing the holder's PID, while a live gate holds it. Two gates that find the same dead
+# holder at the same moment could both take over (the window between the check and rm below).
+loop_gate_lock_take() {
+    local lock stale
+    lock="$(loop_gate_lock)"
+    ln -sn "$$" "$lock" 2>/dev/null && return 0
+    stale="$(readlink "$lock" 2>/dev/null)"
+    loop_gate_holder && return 1
+    [ "$(readlink "$lock" 2>/dev/null)" = "$stale" ] && rm -f "$lock"
+    ln -sn "$$" "$lock" 2>/dev/null && return 0
+    loop_gate_holder || echo unknown
+    return 1
+}
+
+# Releases this worktree's gate lock if the calling script ($$) holds it.
+loop_gate_lock_release() {
+    local lock
+    lock="$(loop_gate_lock)"
+    [ "$(readlink "$lock" 2>/dev/null)" != "$$" ] || rm -f "$lock"
+}
+
 loop_branch() { git branch --show-current; }
 
 # Prints the bead id of a bead branch (bead/<id>-<slug>), fails on any other branch.
