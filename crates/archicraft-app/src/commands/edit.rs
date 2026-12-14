@@ -18,6 +18,9 @@ pub const PICK_UP_PARAMETERS: CommandId = CommandId::new("edit.pick-up-parameter
 pub const INJECT_PARAMETERS: CommandId = CommandId::new("edit.inject-parameters");
 // The command the status bar's indicator turns off (ELM-015).
 pub const SUSPEND_GROUPS: CommandId = CommandId::new("edit.suspend-groups");
+// The commands that move and remove the selection region (SEL-005).
+pub const MOVE_REGION: CommandId = CommandId::new("edit.move-region");
+pub const REMOVE_REGION: CommandId = CommandId::new("edit.remove-region");
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     let edit = |id, handler: Handler| CommandSpec::new(id, Category::Edit, handler);
@@ -44,16 +47,27 @@ pub(super) fn specs() -> Vec<CommandSpec> {
                     .map(|l| tr!("cmd-edit-redo-named", action = l.as_str()))
             }),
         // Backspace deletes too, but only while no tool takes point input,
-        // where it removes the last point.
+        // where it removes the last point. With a selection region it
+        // deletes what lies in it (SEL-005).
         edit("edit.delete", |app, _, _| app.ws.delete_selection())
             .menu("edit", 1, 0)
             .bind(Binding::key(Key::Delete))
             .bind(Binding::key(Key::Backspace))
             .scope(Scope::Canvas)
-            .enabled_when(|cx| Enabled::when(!cx.selection_empty, "cmd-reason-nothing-selected")),
+            .enabled_when(|cx| Enabled::when(!cx.selection_empty || cx.region, "cmd-reason-nothing-selected")),
         edit("edit.select-all", |app, _, _| app.ws.select_all())
             .menu("edit", 1, 1)
             .bind(Binding::primary(Key::A)),
+        // SEL-005: the selection region moves by two points or a typed
+        // distance, and goes; neither touches the model.
+        edit(MOVE_REGION.as_str(), |app, _, _| app.ws.move_region())
+            .menu("edit", 1, 2)
+            .enabled_when(|cx| Enabled::when(cx.region, "cmd-reason-no-region")),
+        edit(REMOVE_REGION.as_str(), |app, _, _| {
+            app.ws.remove_region();
+        })
+        .menu("edit", 1, 3)
+        .enabled_when(|cx| Enabled::when(cx.region, "cmd-reason-no-region")),
         // ELM-015: groups of the selection.
         edit(GROUP.as_str(), |app, _, _| app.ws.group_selection())
             .menu("edit", 2, 0)

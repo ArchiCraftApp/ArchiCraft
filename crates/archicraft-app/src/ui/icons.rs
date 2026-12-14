@@ -31,6 +31,9 @@ pub const SAVE: ImageSource<'static> = include_image!("../../assets/icons/save.s
 pub const GROUP: ImageSource<'static> = include_image!("../../assets/icons/group.svg");
 pub const UNGROUP: ImageSource<'static> = include_image!("../../assets/icons/ungroup.svg");
 pub const MEASURE: ImageSource<'static> = include_image!("../../assets/icons/measure.svg");
+/// A dashed frame around two short lines: the selection region tool, a
+/// region that marks what lies inside it (SEL-005).
+pub const REGION: ImageSource<'static> = include_image!("../../assets/icons/region.svg");
 /// The eyedropper of parameter pick-up and the syringe of inject (ELM-003,
 /// the glossary's terms).
 pub const PICK_UP: ImageSource<'static> = include_image!("../../assets/icons/pick-up.svg");
@@ -63,7 +66,7 @@ pub const SETTINGS: ImageSource<'static> = include_image!("../../assets/icons/se
 pub const SIDEBAR_RIGHT: ImageSource<'static> = include_image!("../../assets/icons/sidebar-right.svg");
 
 /// Every icon.
-pub const ALL: [ImageSource<'static>; 26] = [
+pub const ALL: [ImageSource<'static>; 27] = [
     SELECT,
     WALL,
     SLAB,
@@ -79,6 +82,7 @@ pub const ALL: [ImageSource<'static>; 26] = [
     GROUP,
     UNGROUP,
     MEASURE,
+    REGION,
     PICK_UP,
     INJECT,
     PLAN_SHEET,

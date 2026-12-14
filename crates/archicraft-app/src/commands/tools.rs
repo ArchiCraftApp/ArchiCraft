@@ -20,6 +20,9 @@ pub const TEXT: CommandId = CommandId::new("tool.text");
 pub const COLUMN: CommandId = CommandId::new("tool.column");
 /// The measure tool (MEA-001), also a toolbar button (UI-011).
 pub const MEASURE: CommandId = CommandId::new("tool.measure");
+/// The selection region tool (SEL-005): Appendix D.8 reserves no key for
+/// it, so it has none.
+pub const REGION: CommandId = CommandId::new("tool.region");
 
 /// Switches contour detection of the wall and slab tools on or off: the
 /// explicit command of the key held for it (INP-018, EDT-020).
@@ -49,6 +52,7 @@ pub fn command(kind: ToolKind) -> CommandId {
         ToolKind::Text => TEXT,
         ToolKind::Column => COLUMN,
         ToolKind::Measure => MEASURE,
+        ToolKind::Region => REGION,
     }
 }
 
@@ -73,17 +77,17 @@ pub fn column_mode(mode: ColumnMode) -> CommandId {
 }
 
 pub(super) fn specs() -> Vec<CommandSpec> {
-    let tool = |kind: ToolKind, order, key, icon, (group, place, label)| {
+    let unbound = |kind: ToolKind, order, icon, (group, place, label)| {
         CommandSpec::with(command(kind), Category::Design, move |app, _, _| {
             app.ws.select_tool(kind)
         })
         .menu("design", 0, order)
-        .bind(Binding::key(key))
         .scope(Scope::Canvas)
         .icon(icon)
         .toolbox(group, place, label)
         .checked_when(move |cx| cx.tool == kind)
     };
+    let tool = move |kind: ToolKind, order, key, icon, place| unbound(kind, order, icon, place).bind(Binding::key(key));
     let mut specs = vec![
         tool(
             ToolKind::Select,
@@ -137,6 +141,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             Key::M,
             icons::MEASURE,
             (ToolGroup::View, 3, "toolbox-measure"),
+        ),
+        // SEL-005: the selection region tool, right after Select.
+        unbound(
+            ToolKind::Region,
+            7,
+            icons::REGION,
+            (ToolGroup::Selection, 1, "toolbox-region"),
         ),
     ];
     // The geometry methods are checkable, so the properties strip, the menus

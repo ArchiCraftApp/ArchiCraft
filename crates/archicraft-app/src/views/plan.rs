@@ -34,6 +34,7 @@ use crate::input::{
     InputSettings, KeyInput, Modifiers, Outcome, PointInput, PointerEvent, Resolved, SnapIndex, SnapKind, SurfaceFrame,
     TrackerMode, ViewSurface,
 };
+use crate::region::SelectionRegion;
 use crate::tools::{TextEditor, ToolKind, ToolState};
 use crate::tr;
 use crate::workspace::{Consumer, InputFrames, Pane, Request, Workspace};
@@ -52,6 +53,12 @@ pub struct PlanViewState {
     area: Option<AreaInput>,
     /// Enter asked to close the polygon of the area selection (SEL-003).
     finish_area: bool,
+    /// Where an Alt-drag of the selection region's outline started, while
+    /// it moves the region (SEL-005).
+    region_drag: Option<DVec2>,
+    /// The elements in the selection region this plan drew marked last
+    /// frame (SEL-005).
+    pub region_marked: Vec<ElementId>,
     /// Where the view was drawn last frame, for view commands.
     pub last_rect: Rect,
     /// Last pick position and the index into its candidates (Tab cycling).
@@ -117,6 +124,8 @@ impl Default for PlanViewState {
             fitted: false,
             area: None,
             finish_area: false,
+            region_drag: None,
+            region_marked: Vec::new(),
             last_rect: Rect::NOTHING,
             pick: None,
             last_record: 0.0,
@@ -365,6 +374,10 @@ struct Palette {
     hover: Color32,
     preview: Color32,
     snap: Color32,
+    /// The selection region and the elements it marks (SEL-005): apart
+    /// from the selection's blue by hue and drawn dashed, so that not only
+    /// colour tells them apart (NFR-A11Y-003).
+    region: Color32,
     /// The light tint of a space's area (SPC-001).
     space_tint: Color32,
     /// The colour of texts (ANN-007): the theme's text colour until pens
@@ -388,6 +401,7 @@ impl Palette {
                 hover: Color32::from_rgb(120, 170, 240),
                 preview: Color32::from_rgb(255, 150, 50),
                 snap: Color32::from_rgb(40, 200, 120),
+                region: Color32::from_rgb(235, 120, 225),
                 space_tint: Color32::from_rgba_unmultiplied(110, 160, 230, 24),
                 text,
             }
@@ -404,6 +418,7 @@ impl Palette {
                 hover: Color32::from_rgb(110, 160, 245),
                 preview: Color32::from_rgb(230, 120, 30),
                 snap: Color32::from_rgb(20, 160, 90),
+                region: Color32::from_rgb(165, 40, 155),
                 space_tint: Color32::from_rgba_unmultiplied(70, 130, 220, 22),
                 text,
             }
@@ -592,6 +607,71 @@ fn draw_area(painter: &egui::Painter, points: &[Pos2], (closed, tinted): (bool, 
     }
 }
 
+/// The width of the selection region's outline in screen points: thicker
+/// than the area selection's, which it must not be taken for (SEL-005).
+const REGION_WIDTH: f32 = 2.2;
+
+/// Draws the selection region where this plan shows it (SEL-005), `by`
+/// further while an Alt-drag moves it, and marks the elements in it that
+/// the plan of `storey` draws and lets select (SEL-007): a thick dashed
+/// outline with a light tint, and dashed outlines of the elements, so that
+/// neither looks like the selection's solid highlight. Returns the marked
+/// elements.
+fn draw_region(
+    painter: &egui::Painter,
+    (rect, camera): (Rect, &Camera2d),
+    plan: &PlanDrawing,
+    texts: &[(ElementId, LaidOutText)],
+    ws: &mut Workspace,
+    (storey, by): (StoreyId, DVec2),
+    palette: &Palette,
+) -> Vec<ElementId> {
+    let Some(region) = ws.selection_region.as_ref().filter(|r| r.shows_on(storey)) else {
+        return Vec::new();
+    };
+    let points: Vec<Pos2> = region
+        .shape
+        .corners()
+        .iter()
+        .map(|p| camera.to_screen(rect, *p + by))
+        .collect();
+    let tinted = !matches!(region.shape, SelectionShape::Polygon(_));
+    let marked: Vec<ElementId> = ws
+        .region_members()
+        .into_iter()
+        .filter(|id| plan.element(*id).is_some() || plan.stamp(*id).is_some() || texts.iter().any(|(t, _)| t == id))
+        .filter(|id| {
+            let element = ws.doc.project.element(*id);
+            element.is_some_and(|e| ws.is_selectable(e, Pane::Plan(storey)))
+        })
+        .collect();
+    let stroke = Stroke::new(HIGHLIGHT_WIDTH * 0.75, palette.region);
+    for &id in &marked {
+        for (mut line, closed) in element_lines(rect, camera, plan, texts, id).0 {
+            if closed {
+                line.extend(line.first().copied());
+            }
+            painter.extend(Shape::dashed_line(&line, stroke, 4.0, 3.0));
+        }
+    }
+    let mut outline = points.clone();
+    outline.extend(points.first().copied());
+    if tinted {
+        painter.add(Shape::convex_polygon(
+            points,
+            palette.region.gamma_multiply(0.07),
+            Stroke::NONE,
+        ));
+    }
+    painter.extend(Shape::dashed_line(
+        &outline,
+        Stroke::new(REGION_WIDTH, palette.region),
+        9.0,
+        5.0,
+    ));
+    marked
+}
+
 /// How far from a line a pick still hits it, in screen points (SEL-002,
 /// Appendix D.1); nodes hit within the snap radius.
 pub const PICK_TOLERANCE_PX: f64 = 4.0;
@@ -766,27 +846,46 @@ fn element_outline(
     id: ElementId,
     stroke: Stroke,
 ) -> Option<[Pos2; 4]> {
+    let (lines, quad) = element_lines(rect, camera, plan, texts, id);
+    for (points, closed) in lines {
+        if closed {
+            painter.add(Shape::closed_line(points, stroke));
+        } else {
+            painter.add(Shape::line(points, stroke));
+        }
+    }
+    quad
+}
+
+/// Lines on screen, each with whether it is closed.
+type ScreenLines = Vec<(Vec<Pos2>, bool)>;
+
+/// The outline of the element `id` as the plan draws it, on screen: its
+/// lines, each with whether it is closed, and for a text its quad.
+fn element_lines(
+    rect: Rect,
+    camera: &Camera2d,
+    plan: &PlanDrawing,
+    texts: &[(ElementId, LaidOutText)],
+    id: ElementId,
+) -> (ScreenLines, Option<[Pos2; 4]>) {
     if let Some((_, text)) = texts.iter().find(|(t, _)| *t == id) {
-        painter.add(Shape::closed_line(text.quad.to_vec(), stroke));
-        return Some(text.quad);
+        return (vec![(text.quad.to_vec(), true)], Some(text.quad));
     }
+    let on_screen = |ring: &[DVec2]| ring.iter().map(|p| camera.to_screen(rect, *p)).collect::<Vec<_>>();
+    let mut lines = Vec::new();
     if let Some(stamp) = plan.stamp(id) {
-        for ring in &stamp.boundary {
-            let points: Vec<Pos2> = ring.iter().map(|p| camera.to_screen(rect, *p)).collect();
-            painter.add(Shape::closed_line(points, stroke));
+        lines.extend(stamp.boundary.iter().map(|ring| (on_screen(ring), true)));
+    }
+    if let Some(element) = plan.element(id) {
+        for polygon in &element.cut {
+            lines.extend(polygon_rings(polygon).iter().map(|ring| (on_screen(ring), true)));
+        }
+        for segment in element.projected.iter().chain(&element.overhead) {
+            lines.push((on_screen(segment), false));
         }
     }
-    let element = plan.element(id)?;
-    for polygon in &element.cut {
-        for ring in polygon_rings(polygon) {
-            let points: Vec<Pos2> = ring.iter().map(|p| camera.to_screen(rect, *p)).collect();
-            painter.add(Shape::closed_line(points, stroke));
-        }
-    }
-    for [a, b] in element.projected.iter().chain(&element.overhead) {
-        painter.line_segment([camera.to_screen(rect, *a), camera.to_screen(rect, *b)], stroke);
-    }
-    None
+    (lines, None)
 }
 
 fn reference_line(painter: &egui::Painter, a: Pos2, b: Pos2, color: Color32) {
@@ -1246,6 +1345,9 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         .mode(mods, &ws.keymap, transfer::gestures_free(&ws.tool))
         .filter(|_| ws.tool.editor.is_none() && ws.active_consumer == Consumer::Tool);
     let selecting = transfer.is_none() && (!drawing_tool || mods.command);
+    // The selection region tool owns the clicks: its area input draws the
+    // region instead of selecting, and nothing is picked (SEL-005).
+    let region_tool = selecting && ws.tool.kind == ToolKind::Region && ws.active_consumer == Consumer::Tool;
     // Only the view under the cursor or taking the keys needs snap targets.
     state.cursor = cursor_world;
     let input = (drawing_tool && (cursor_world.is_some() || active)).then(|| {
@@ -1269,7 +1371,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     // of the highlighted candidate among several, counted from one.
     let mut hover_place = None;
     if let Some(world) = cursor_world {
-        if transfer.is_some() || (selecting && !ws.tool.is_drawing() && !area_clicks) {
+        if transfer.is_some() || (selecting && !region_tool && !ws.tool.is_drawing() && !area_clicks) {
             let candidates = pick(
                 ws,
                 &plan,
@@ -1366,6 +1468,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         state.last_hit = None;
     } else if clicked
         && selecting
+        && !region_tool
         && !swallowed
         && area_click.is_none()
         && let Some(world) = cursor_world
@@ -1485,11 +1588,38 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     // any with Esc). A drag from the press that committed the open text
     // editor starts none (ANN-007).
     let world_at = |p: Pos2| camera.to_world(rect, p);
-    if selecting && !swallowed && state.area.is_none() && response.drag_started_by(PointerButton::Primary) {
+    // SEL-005: an Alt-drag of the selection region's outline with the
+    // region tool moves the region, not the model.
+    let latest = response.interact_pointer_pos().or(pointer).map(world_at);
+    if region_tool && mods.alt && response.drag_started_by(PointerButton::Primary) {
+        let start = ui.input(|i| i.pointer.press_origin()).map(world_at);
+        let reach = tolerance.line.max(tolerance.node);
+        state.region_drag = start.filter(|p| {
+            ws.selection_region
+                .as_ref()
+                .is_some_and(|region| region.shows_on(storey) && region.outline_hit(*p, reach))
+        });
+    }
+    if let Some(start) = state.region_drag {
+        if response.drag_stopped_by(PointerButton::Primary) {
+            if let (Some(end), Some(region)) = (latest, &mut ws.selection_region) {
+                region.translate(end - start);
+            }
+            state.region_drag = None;
+        } else if !response.dragged_by(PointerButton::Primary) {
+            state.region_drag = None;
+        }
+    }
+    let region_dragging = state.region_drag.is_some() || (region_tool && mods.alt);
+    if selecting
+        && !swallowed
+        && !region_dragging
+        && state.area.is_none()
+        && response.drag_started_by(PointerButton::Primary)
+    {
         let start = ui.input(|i| i.pointer.press_origin()).map(world_at);
         state.area = start.map(|start| AreaInput::drag(ws.prefs.area_shape, start));
     }
-    let latest = response.interact_pointer_pos().or(pointer).map(world_at);
     let finish = std::mem::take(&mut state.finish_area);
     let step = match (state.area.take(), area_click) {
         // A base edge shorter than a click's tolerance is no edge.
@@ -1510,6 +1640,16 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     match step {
         AreaStep::Open(area) => state.area = Some(area),
         AreaStep::Cancelled => {}
+        // SEL-005: the region tool's shape becomes the selection region, on
+        // this storey and covering the storeys of the tool's option; the
+        // selection stays.
+        AreaStep::Select { shape, .. } if region_tool => {
+            ws.selection_region = Some(SelectionRegion {
+                shape,
+                storey,
+                storeys: ws.prefs.region_storeys,
+            });
+        }
         AreaStep::Select { shape, left_to_right } => {
             let fully = ws.prefs.area_mode.fully(left_to_right);
             let on_screen = shape_on_screen(&shape, |p| camera.to_screen(rect, p));
@@ -1538,6 +1678,19 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         &palette,
     );
     state.measure = draw_measurement(&painter, rect, &camera, ws, storey, &palette);
+    let dragged_by = state
+        .region_drag
+        .zip(latest)
+        .map_or(DVec2::ZERO, |(start, end)| end - start);
+    state.region_marked = draw_region(
+        &painter,
+        (rect, &camera),
+        &plan,
+        &state.texts,
+        ws,
+        (storey, dragged_by),
+        &palette,
+    );
     if let Some(mode) = transfer
         && let Some(p) = pointer
     {
@@ -1923,6 +2076,14 @@ fn local_command(
         // selection being drawn (SEL-003); Enter closes its polygon.
         view_keys::CANCEL_STEP if ws.transfer.cancel() => return,
         view_keys::CANCEL_STEP if state.area.take().is_some() => return,
+        // SEL-005: with the region tool and nothing pending, Esc removes
+        // the selection region.
+        view_keys::CANCEL_STEP if state.region_drag.take().is_some() => return,
+        view_keys::CANCEL_STEP
+            if ws.tool.kind == ToolKind::Region && ws.active_consumer == Consumer::Tool && ws.remove_region() =>
+        {
+            return;
+        }
         view_keys::CANCEL_STEP => KeyInput::Escape,
         _ => return,
     };
@@ -2200,6 +2361,32 @@ mod tests {
                 .iter()
                 .any(|s| s.kind == SnapKind::Node && s.point == end);
             assert_eq!(node, found, "{pixels} px: {:?}", resolved.candidates);
+        }
+    }
+
+    /// SEL-005, UI-010, NFR-A11Y-003: the selection region's colour keeps a
+    /// contrast of 3:1 against the canvas in both themes and differs in hue
+    /// from the selection's blue.
+    #[test]
+    fn the_region_colour_stands_out_on_both_canvases() {
+        fn luminance(c: Color32) -> f64 {
+            let channel = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+        }
+        for visuals in [egui::Visuals::light(), egui::Visuals::dark()] {
+            let palette = Palette::new(&visuals);
+            let (a, b) = (luminance(palette.region), luminance(palette.paper));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 3.0, "dark mode {}: {ratio:.2}", visuals.dark_mode);
+            assert!(palette.region.r() > palette.region.b() / 2 && palette.selection.b() > palette.selection.r());
+            assert_ne!(palette.region, palette.selection);
         }
     }
 

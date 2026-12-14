@@ -9,11 +9,15 @@
 //! contour instead (INP-018); the space tool detects rooms bounded by walls
 //! (SPC-001). The text tool's click opens an inline editor at the anchor
 //! (ANN-007). The column tool places a column with one click, or with a
-//! second click for its rotation (COL-002).
+//! second click for its rotation (COL-002). The selection region tool draws
+//! the persistent selection region (SEL-005) through the plan view's area
+//! input and takes no points; moving the region takes two points
+//! (`MoveRegionTool`).
 
 mod column;
 mod contour;
 mod measure;
+mod region;
 mod slab;
 mod space;
 mod text;
@@ -30,6 +34,7 @@ use crate::tr;
 pub use column::ColumnMode;
 pub use contour::{Accepts, Contour, ContourDetection};
 pub use measure::{MeasureMode, MeasureTool, Measurement};
+pub use region::MoveRegionTool;
 pub use slab::SlabMode;
 pub use space::{SpaceDetection, SpaceMode};
 pub use text::TextEditor;
@@ -50,6 +55,9 @@ pub enum ToolKind {
     Column,
     /// Measures distances and angles, creating nothing (MEA-001).
     Measure,
+    /// Draws the persistent selection region (SEL-005) with the area
+    /// selection's shapes; it takes no points and creates nothing.
+    Region,
 }
 
 impl ToolKind {
@@ -57,7 +65,7 @@ impl ToolKind {
     /// selection and the measure tool (ELM-001).
     pub fn element_kind(self) -> Option<KindTag> {
         match self {
-            ToolKind::Select | ToolKind::Measure => None,
+            ToolKind::Select | ToolKind::Measure | ToolKind::Region => None,
             ToolKind::Wall => Some(KindTag::Wall),
             ToolKind::Slab => Some(KindTag::Slab),
             ToolKind::Space => Some(KindTag::Space),
@@ -71,8 +79,9 @@ impl ToolKind {
         ToolKind::ALL.into_iter().find(|tool| tool.element_kind() == Some(kind))
     }
 
-    pub const ALL: [ToolKind; 7] = [
+    pub const ALL: [ToolKind; 8] = [
         ToolKind::Select,
+        ToolKind::Region,
         ToolKind::Wall,
         ToolKind::Slab,
         ToolKind::Space,
@@ -90,6 +99,7 @@ impl ToolKind {
             ToolKind::Text => "Text",
             ToolKind::Column => "Column",
             ToolKind::Measure => "Measure",
+            ToolKind::Region => "Selection region",
         }
     }
 }
@@ -281,7 +291,7 @@ impl ToolState {
     /// How many points complete the current operation, if fixed.
     fn needed(&self) -> Option<usize> {
         match self.kind {
-            ToolKind::Select | ToolKind::Text | ToolKind::Measure => None,
+            ToolKind::Select | ToolKind::Text | ToolKind::Measure | ToolKind::Region => None,
             ToolKind::Wall => match self.wall_mode {
                 WallMode::Single | WallMode::Rectangle => Some(2),
                 WallMode::RotatedRectangle => Some(3),
@@ -323,7 +333,7 @@ impl ToolState {
         let on = match self.kind {
             ToolKind::Wall | ToolKind::Slab => self.detection.is_on(),
             ToolKind::Space => self.space_mode == SpaceMode::Detect || self.detection.is_on(),
-            ToolKind::Select | ToolKind::Text | ToolKind::Column | ToolKind::Measure => false,
+            ToolKind::Select | ToolKind::Text | ToolKind::Column | ToolKind::Measure | ToolKind::Region => false,
         };
         on && self.points.is_empty()
     }
@@ -456,7 +466,7 @@ impl ToolState {
     /// Backspace and Esc remove them without touching the project (UND-003);
     /// a click on another storey ends the open chain and starts a new one.
     fn add_point(&mut self, project: &Project, storey: StoreyId, point: DVec2) -> Outcome {
-        if matches!(self.kind, ToolKind::Select | ToolKind::Text)
+        if matches!(self.kind, ToolKind::Select | ToolKind::Text | ToolKind::Region)
             || (self.kind == ToolKind::Space && self.outline_mode().is_none())
         {
             return Outcome::Continue;
@@ -611,7 +621,7 @@ impl InputConsumer for ToolState {
         }
         let owned = |(prompt, repeat): (&str, bool)| (prompt.to_owned(), repeat);
         let (prompt, repeat): (String, bool) = match self.kind {
-            ToolKind::Select => return None,
+            ToolKind::Select | ToolKind::Region => return None,
             ToolKind::Measure => return self.measure.step(),
             ToolKind::Text => return Some(self.text_step()),
             ToolKind::Column => return Some(self.column_step()),
@@ -1540,5 +1550,6 @@ mod tests {
         }
         assert_eq!(ToolKind::Select.element_kind(), None);
         assert_eq!(ToolKind::Measure.element_kind(), None);
+        assert_eq!(ToolKind::Region.element_kind(), None);
     }
 }

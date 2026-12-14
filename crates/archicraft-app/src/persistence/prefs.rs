@@ -10,6 +10,7 @@ use crate::i18n::os_locale::{self, OsNumberLocale};
 use crate::input::ConstraintReference;
 use crate::input::InputMode;
 use crate::input::InputSettings;
+use crate::region::RegionStoreys;
 use crate::views::area::AreaShape;
 use archicraft_geometry::plan::{Containment, PickMode};
 
@@ -79,6 +80,11 @@ pub struct Preferences {
     /// rest of the file.
     #[serde(deserialize_with = "lenient_or_default")]
     pub area_mode: Containment,
+    /// The storeys a selection region drawn next covers (SEL-005, default
+    /// the current one). An unknown value reads as the default and keeps
+    /// the rest of the file.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub region_storeys: RegionStoreys,
     /// Whether clicks and the hover in plan views pick elements by their
     /// edges and nodes only, not inside their bodies (SEL-002, default
     /// off).
@@ -120,6 +126,7 @@ impl Default for Preferences {
             show_reference_lines: false,
             area_shape: AreaShape::Rectangle,
             area_mode: Containment::ByDirection,
+            region_storeys: RegionStoreys::Current,
             pick_edges_and_nodes_only: false,
             indented_ifcx: false,
             toolbox_columns: 1,
@@ -245,6 +252,7 @@ impl Preferences {
             show_reference_lines,
             area_shape,
             area_mode,
+            region_storeys,
             pick_edges_and_nodes_only,
             indented_ifcx,
             toolbox_columns,
@@ -278,6 +286,7 @@ impl Preferences {
             show_reference_lines,
             area_shape,
             area_mode,
+            region_storeys,
             pick_edges_and_nodes_only,
             indented_ifcx,
             toolbox_columns,
@@ -594,6 +603,29 @@ mod tests {
             );
             assert_eq!((read.author.as_str(), read.snap_radius), ("Ada", 12.0), "{file}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// SEL-005: the selection region tool's Storeys option defaults to the
+    /// current storey, survives a restart, and an unknown value reads as the
+    /// default.
+    #[test]
+    fn region_storeys_persist_and_fall_back_to_the_default() {
+        assert_eq!(Preferences::default().region_storeys, RegionStoreys::Current);
+        let dir = std::env::temp_dir().join(format!("archicraft-prefs-region-{}", std::process::id()));
+        let path = dir.join("preferences.json");
+        let prefs = Preferences {
+            region_storeys: RegionStoreys::All,
+            ..Preferences::default()
+        };
+        prefs.save(&path).unwrap();
+        assert_eq!(Preferences::load(&path), prefs);
+        std::fs::write(&path, r#"{"author": "Ada", "region_storeys": "Some"}"#).unwrap();
+        let read = Preferences::load(&path);
+        assert_eq!(
+            (read.region_storeys, read.author.as_str()),
+            (RegionStoreys::Current, "Ada")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

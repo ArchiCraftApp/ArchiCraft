@@ -226,7 +226,8 @@ fn problems_label(ws: &Workspace, count: usize) -> String {
 
 /// The prompt of the Select tool (SEL-001, SEL-003): its clicks and the
 /// area selection of its shape, or the next step of the area selection
-/// being drawn in the active plan.
+/// being drawn in the active plan; the same for the selection region tool
+/// (SEL-005).
 fn select_prompt(ws: &Workspace) -> String {
     let area = match ws.active_pane {
         Some(Pane::Plan(storey)) => ws.plan_views.get(&storey).and_then(|view| view.area_input()),
@@ -235,6 +236,9 @@ fn select_prompt(ws: &Workspace) -> String {
     match (area, ws.prefs.area_shape) {
         (Some(AreaInput::Width { .. }), _) => tr!("status-prompt-area-width"),
         (Some(AreaInput::Polygon { .. }), _) => tr!("status-prompt-area-polygon"),
+        // SEL-005: the selection region tool draws its region by the same
+        // shapes and moves it by an Alt-drag of its outline.
+        _ if ws.tool.kind == ToolKind::Region => tr!("prompt-region"),
         (_, AreaShape::Rectangle) => tr!("status-prompt-select"),
         (_, AreaShape::RotatedRectangle) => tr!("status-prompt-select-rotated"),
         (_, AreaShape::Polygon) => tr!("status-prompt-select-polygon"),

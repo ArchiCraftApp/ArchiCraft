@@ -41,6 +41,8 @@ pub struct CommandCtx {
     /// The project browser is shown (UI-004).
     pub browser_shown: bool,
     pub user_origin_placed: bool,
+    /// A selection region is drawn (SEL-005).
+    pub region: bool,
     /// The active tool and the geometry methods of the wall, slab and space
     /// tools (WAL-001, SLB-001, SPC-001).
     pub tool: ToolKind,
@@ -99,6 +101,7 @@ impl CommandCtx {
             reference_lines_shown: ws.prefs.show_reference_lines,
             browser_shown: ws.prefs.browser_shown,
             user_origin_placed: ws.frames.user_origin.is_placed(),
+            region: ws.selection_region.is_some(),
             tool: ws.tool.kind,
             wall_mode: ws.tool.wall_mode,
             slab_mode: ws.tool.slab_mode,

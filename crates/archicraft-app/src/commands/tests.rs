@@ -134,6 +134,8 @@ fn command_ids_are_pinned() {
             "edit.redo",
             "edit.delete",
             "edit.select-all",
+            "edit.move-region",
+            "edit.remove-region",
             "edit.group",
             "edit.ungroup",
             "edit.suspend-groups",
@@ -176,6 +178,7 @@ fn command_ids_are_pinned() {
             "tool.column",
             "tool.text",
             "tool.measure",
+            "tool.region",
             "tool.wall.mode.single",
             "tool.wall.mode.chain",
             "tool.wall.mode.rectangle",
@@ -467,16 +470,17 @@ fn disabled_commands_name_a_reason_from_the_catalogue() {
             reasons += 1;
         }
     }
-    // Undo, Redo, Delete, Group, Ungroup, Zoom to selection, Reset user
-    // origin, the fourteen commands of the active 3D view and Duplicate
-    // material.
-    assert_eq!(reasons, 22);
+    // Undo, Redo, Delete, Move region, Remove selection region, Group,
+    // Ungroup, Zoom to selection, Reset user origin, the fourteen commands of
+    // the active 3D view and Duplicate material.
+    assert_eq!(reasons, 24);
     let everything = CommandCtx {
         can_undo: true,
         can_redo: true,
         selection_items: 2,
         selection_grouped: true,
         user_origin_placed: true,
+        region: true,
         view3d: Some(View3dCtx {
             mode: DisplayMode::Shaded,
             projection: archicraft_model::project::Projection::Perspective,
@@ -682,7 +686,7 @@ fn menus_follow_group_and_order() {
     );
     assert_eq!(
         menu("edit"),
-        "edit.undo edit.redo | edit.delete edit.select-all | edit.group edit.ungroup edit.suspend-groups | \
+        "edit.undo edit.redo | edit.delete edit.select-all edit.move-region edit.remove-region | edit.group edit.ungroup edit.suspend-groups | \
          edit.settings edit.pick-up-parameters edit.inject-parameters"
     );
     assert_eq!(
@@ -697,7 +701,8 @@ fn menus_follow_group_and_order() {
     );
     assert_eq!(
         menu("design"),
-        "tool.select tool.wall tool.slab tool.space tool.column tool.text tool.measure | design/wall-mode/ \
+        "tool.select tool.wall tool.slab tool.space tool.column tool.text tool.measure tool.region | \
+         design/wall-mode/ \
          tool.wall.mode.single tool.wall.mode.chain tool.wall.mode.rectangle tool.wall.mode.rotated-rectangle \
          design/slab-mode/ tool.slab.mode.polygon tool.slab.mode.rectangle tool.slab.mode.rotated-rectangle \
          design/space-mode/ tool.space.mode.detect tool.space.mode.polygon tool.space.mode.rectangle \
@@ -827,7 +832,7 @@ fn toolbar_and_toolbox_buttons_have_their_own_icons() {
             }
         }
     }
-    assert_eq!(ids.len(), 20, "{ids:?}");
+    assert_eq!(ids.len(), 21, "{ids:?}");
     let mut icons = HashSet::new();
     for id in ids {
         let icon = spec(id.as_str())
@@ -839,8 +844,8 @@ fn toolbar_and_toolbox_buttons_have_their_own_icons() {
     }
 }
 
-/// UI-001: the toolbox is the registry's toolbox places: Select under
-/// Selection, Wall, Slab, Space and Column under Modelling, Text under 2D and
+/// UI-001: the toolbox is the registry's toolbox places: Select and the
+/// selection region tool (SEL-005) under Selection, Wall, Slab, Space and Column under Modelling, Text under 2D and
 /// annotation (ANN-007), and Fit, Orbit, Plan/3D and Measure under the view
 /// tools. Each label is a catalogue key.
 #[test]
@@ -853,7 +858,7 @@ fn the_toolbox_groups_come_from_the_registry() {
     assert_eq!(
         groups,
         [
-            (ToolGroup::Selection, vec!["tool.select"]),
+            (ToolGroup::Selection, vec!["tool.select", "tool.region"]),
             (
                 ToolGroup::Modelling,
                 vec!["tool.wall", "tool.slab", "tool.space", "tool.column"]
@@ -888,7 +893,7 @@ fn every_toolbox_tool_has_an_icon_and_an_explanation() {
         .into_iter()
         .flat_map(|(_, tools)| tools)
         .collect();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
     for spec in tools {
         let id = spec.id;
         assert!(spec.icon.is_some(), "{id} has no icon");
