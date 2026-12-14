@@ -1,10 +1,11 @@
 //! `archicraft::dummy`: the parameters of the model's test kind (IFX-060;
 //! ELM-006), behind the cargo feature `test-kinds` like the kind itself. It
 //! proves that a kind's attribute is one codec module plus one line in the
-//! codec list: the rectangle, the defaults slot's members (the vertical link
-//! and the flags of the registry tests), the material, which a dummy
-//! without one leaves out (SPC-001, ANN-007), and the profile it uses as a
-//! column would, by identity, only when it has one (PRF-004).
+//! codec list: the rectangle and its turn, which a dummy that is not turned
+//! leaves out (EDT-001), the defaults slot's members (the vertical link and
+//! the flags of the registry tests), the material, which a dummy without one
+//! leaves out (SPC-001, ANN-007), and the profile it uses as a column would,
+//! by identity, only when it has one (PRF-004).
 
 use archicraft_model::ProfileId;
 use archicraft_model::kinds::{Dummy, VerticalLink};
@@ -26,6 +27,7 @@ impl KindCodec for Dummy {
     const FIELDS: Fields = &[
         ("origin", &["origin"]),
         ("size", &["size"]),
+        ("rotation", &["rotation"]),
         ("link", &["baseOffset", "top"]),
         ("material", &["material"]),
         ("parts", &["parts"]),
@@ -35,7 +37,11 @@ impl KindCodec for Dummy {
     ];
 
     fn schema() -> Value {
-        let mut fields = vec![("origin", schema::point2()), ("size", schema::point2())];
+        let mut fields = vec![
+            ("origin", schema::point2()),
+            ("size", schema::point2()),
+            ("rotation", schema::optional(schema::angle())),
+        ];
         fields.extend(Self::slot_schema());
         fields.push(("material", schema::optional(schema::reference())));
         fields.push(("profile", schema::optional(schema::string())));
@@ -46,6 +52,9 @@ impl KindCodec for Dummy {
         let mut map = Map::new();
         map.insert("origin".into(), point2_value(self.origin));
         map.insert("size".into(), point2_value(self.size));
+        if self.rotation != 0.0 {
+            map.insert("rotation".into(), json!(self.rotation));
+        }
         map.extend(self.write_slot());
         if let Some(material) = self.material {
             map.insert("material".into(), json!(material.to_string()));
@@ -58,7 +67,9 @@ impl KindCodec for Dummy {
 
     /// Without a valid rectangle there is no element; every other member is
     /// repaired with a report to what [`Dummy::new`] gives: no base offset,
-    /// a fixed top 1 m up, no flags. Without a material member the dummy
+    /// a fixed top 1 m up, no flags. Without a rotation member, or with an
+    /// unreadable one (reported), the rectangle is not turned. Without a
+    /// material member the dummy
     /// has no material, and without a profile member no profile; a profile
     /// the project does not have is left out, reported.
     fn read(attr: &Object, context: &ReadContext<'_>, report: &mut Report<'_>) -> Result<Self, Message> {
@@ -67,6 +78,7 @@ impl KindCodec for Dummy {
             reader::field(attr, "size").and_then(reader::point)?,
         );
         let mut dummy = Self::read_slot(attr, &fallback, context, report);
+        dummy.rotation = report.optional(attr, "rotation", reader::real).unwrap_or(0.0);
         dummy.material = attr
             .contains_key("material")
             .then(|| read_material(attr, context, report));

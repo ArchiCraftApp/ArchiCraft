@@ -415,12 +415,31 @@ pub(crate) fn plan_bounds_of(points: impl IntoIterator<Item = DVec2>) -> Option<
 /// `descriptor` does not accept and, whatever it declares, a vertical move
 /// and a tilted rotation, which such parameters cannot represent.
 pub(crate) fn plan_part(t: &Transform, descriptor: &KindDescriptor) -> Result<DAffine2, TransformError> {
+    let (plan, dz) = upright_parts(t, descriptor)?;
+    if dz == 0.0 {
+        Ok(plan)
+    } else {
+        Err(TransformError::unsupported(descriptor, t.class()))
+    }
+}
+
+/// The plan part of `t` and its vertical part ([`Transform::dz`]), for the
+/// kinds that apply both, or the refusal by the kind `descriptor` describes
+/// of a class it does not accept. A rotation about a tilted axis, which has
+/// no plan part, is always refused.
+pub(crate) fn upright_parts(t: &Transform, descriptor: &KindDescriptor) -> Result<(DAffine2, f64), TransformError> {
     let class = t.class();
-    let representable = !matches!(class, TransformClass::Vertical | TransformClass::TiltedRotation);
     match t.plan() {
-        Some(plan) if representable && descriptor.transforms.accepts(class) => Ok(plan),
+        Some(plan) if class != TransformClass::TiltedRotation && descriptor.transforms.accepts(class) => {
+            Ok((plan, t.dz()))
+        }
         _ => Err(TransformError::unsupported(descriptor, class)),
     }
+}
+
+/// Whether `t` scales, which leaves thicknesses as they are (EDT-006).
+pub(crate) fn scales(t: &Transform) -> bool {
+    matches!(t, Transform::Scale { .. })
 }
 
 /// Whether the plan map reverses orientation, as a mirror does, which swaps

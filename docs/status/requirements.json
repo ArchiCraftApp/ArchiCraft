@@ -1377,7 +1377,7 @@
       "status": "missing",
       "remaining_effort": "L",
       "evidence": "",
-      "gap": "Move exists only as a model command (Command::MoveElements, crates/archicraft-model/src/command.rs:53): no tool, menu item, shortcut, drag or context-menu entry invokes it, so there is no live preview and no INP-001 point input for the vector in the app; point input supports the needed steps (Expect, crates/archicraft-app/src/input/consumer.rs:34), exercised only by test stubs. Move (with a vertical part), rotate and mirror exist as the Transform enum (crates/archicraft-model/src/transform.rs:30) applied through the per-kind hook (Kind::transform, crates/archicraft-model/src/kinds/mod.rs:282), but no command applies rotate, mirror or a vertical move, and no kind accepts a vertical move yet (archicraft-on8i.2).",
+      "gap": "Move exists only as a model command (Command::MoveElements, crates/archicraft-model/src/command.rs:53): no tool, menu item, shortcut, drag or context-menu entry invokes it, so there is no live preview and no INP-001 point input for the vector in the app; point input supports the needed steps (Expect, crates/archicraft-app/src/input/consumer.rs:34), exercised only by test stubs. The model represents all four transforms per kind: the Transform enum (move with a vertical part, rotate, mirror; crates/archicraft-model/src/transform.rs:30) is applied through the per-kind hook (Kind::transform, crates/archicraft-model/src/kinds/mod.rs:282); walls and slabs accept every transform but a tilted rotation (TransformSupport::UPRIGHT, crates/archicraft-model/src/transform.rs:122), a vertical move changes a wall's base offset and keeps its top link, refused when it would put a linked top below the base (VerticalLink::moved_up, crates/archicraft-model/src/kinds/vertical.rs:122), and a slab's elevation offset; a mirrored slab maps its node indices as documented on Slab's hook (crates/archicraft-model/src/kinds/slab.rs:221). Tests: crates/archicraft-model/tests/kind_transforms.rs. Missing: no command applies rotate, mirror or a vertical move (archicraft-q8rs), and no tool invokes them (archicraft-t362); columns and spaces refuse a vertical move although they have a base offset (they declare TransformSupport::PLAN_RIGID).",
       "depends_on": []
     },
     {
@@ -1437,7 +1437,7 @@
       "status": "missing",
       "remaining_effort": "M",
       "evidence": "",
-      "gap": "No resize/scale command, no reference point choice, no notification for non-scalable parameters.",
+      "gap": "Walls, slabs and the test kind scale in plan about a reference point by one factor or by different factors along x and y through Transform::Scale (crates/archicraft-model/src/transform.rs:30) and their hooks; walls and slabs keep their thickness and return TransformNote::NotScaled { parameter: \"thickness\" } (crates/archicraft-model/src/transform.rs:225) as the notification data (scaling_a_wall_keeps_its_thickness_with_a_note, scaling_a_slab_keeps_its_thickness_with_a_note, crates/archicraft-model/tests/kind_transforms.rs). Missing: no resize/scale command (archicraft-q8rs), no resizing by a target size, no reference point choice in the app and no notification shown to the user; spaces, columns and texts do not accept scaling yet.",
       "depends_on": []
     },
     {

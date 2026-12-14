@@ -223,6 +223,41 @@ fn a_compound_test_element_has_closed_part_bodies_that_count() {
     assert_eq!(roles, ["Part_1", "Part_2"]);
 }
 
+/// EDT-001: a turned test element's body stands on its turned rectangle,
+/// with the model's corners as its plan vertices, and its parts follow the
+/// turn, so that a rotated element is drawn where the model puts it.
+#[test]
+fn a_turned_test_element_has_its_body_on_the_turned_rectangle() {
+    let mut p = default_metric_project();
+    let mut h = History::default();
+    let g = p.storeys.ground();
+    let mut dummy = Dummy::new(DVec2::new(1.0, 1.0), DVec2::new(2.0, 1.0), p.materials[0].id);
+    dummy.rotation = std::f64::consts::FRAC_PI_2;
+    dummy.parts = true;
+    let corners = dummy.corners();
+    assert_eq!(corners[1], DVec2::new(1.0, 3.0), "own x along y");
+    let element = dummy.into_element(&p, g, 0);
+    let id = element.id;
+    h.execute(&mut p, Command::AddElements(vec![element])).unwrap();
+    let geometry = ModelGeometry::evaluate(&p);
+    assert!(geometry.problems.is_empty(), "{:?}", geometry.problems);
+    let turned = geometry.get(id).unwrap();
+    let body = &turned.parts[0].mesh;
+    assert_eq!(body.check_closed(), Ok(()));
+    let mut plan: Vec<DVec2> = body.points.iter().map(|q| q.truncate()).collect();
+    plan.dedup_by(|a, b| a.distance(*b) < MODEL_TOLERANCE);
+    for q in &plan {
+        assert!(corners.iter().any(|c| c.distance(*q) < MODEL_TOLERANCE), "{q}");
+    }
+    for c in corners {
+        assert!(plan.iter().any(|q| c.distance(*q) < MODEL_TOLERANCE), "{c}");
+    }
+    // The parts split the rectangle along its own x, here along y.
+    let (lo, hi) = turned.children[0].parts[0].mesh.bounds().unwrap();
+    assert!(lo.truncate().distance(DVec2::new(0.0, 1.0)) < MODEL_TOLERANCE, "{lo}");
+    assert!(hi.truncate().distance(DVec2::new(1.0, 2.0)) < MODEL_TOLERANCE, "{hi}");
+}
+
 /// NFR-REL-006: a generator that panics (the test kind asked to) lists its
 /// element as a problem with the `geometry-evaluation-panicked` message and
 /// does not stop the other elements, and the plan leaves it out.

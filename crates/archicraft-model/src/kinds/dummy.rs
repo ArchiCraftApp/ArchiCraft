@@ -3,8 +3,9 @@
 //!
 //! The dummy proves that a kind is one module plus one registry line: it is
 //! registered like walls and slabs, but nothing outside this module and its
-//! line in the registry names it. It is a box over an axis-aligned plan
-//! rectangle with a [`VerticalLink`] (ELM-006), and carries flags for later
+//! line in the registry names it. It is a box over a plan rectangle, turned
+//! about its first corner, with a [`VerticalLink`] (ELM-006), and carries
+//! flags for later
 //! registry tests: compound parts (IFX-016), a panicking geometry generator
 //! (NFR-REL-006), placement under the site (Table 5-1) and a profile it
 //! uses as a column would (PRF-004).
@@ -23,7 +24,8 @@ use crate::profile::ProfileUsage;
 use crate::project::Project;
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
-use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
+use crate::transform::{Transform, TransformClass, TransformContext, TransformError, TransformSupport, Transformed, sin_cos};
+use crate::tolerance::near_zero;
 use crate::validate;
 
 /// The test kind's selectable parts (SEL-008): one variant per part
@@ -101,13 +103,19 @@ impl From<DummyPart> for KindPart {
     }
 }
 
-/// A box over the plan rectangle from `origin` to `origin + size`.
+/// A box over a plan rectangle: from `origin` to `origin + size`, turned
+/// by `rotation` about `origin`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Dummy {
-    /// Corner of the plan rectangle with the smallest coordinates.
+    /// The rectangle's first corner, the one with the smallest coordinates
+    /// before the turn.
     pub origin: DVec2,
-    /// Extent of the plan rectangle along X and Y, both positive.
+    /// Extent of the plan rectangle along its own x and y, both positive.
     pub size: DVec2,
+    /// The rectangle's turn about `origin`, counter-clockwise in radians:
+    /// its own x runs along `(cos, sin)` of it (EDT-001).
+    #[serde(default)]
+    pub rotation: f64,
     pub link: VerticalLink,
     /// `None` stands in for the kinds without a material (SPC-001, ANN-007).
     pub material: Option<MaterialId>,
@@ -142,6 +150,7 @@ impl Dummy {
         Self {
             origin,
             size,
+            rotation: 0.0,
             link: VerticalLink {
                 base_offset: 0.0,
                 top: TopLink::Fixed { height: 1.0 },
@@ -174,8 +183,23 @@ impl Dummy {
         }
     }
 
-    fn corners(&self) -> [DVec2; 4] {
-        rectangle(self.origin, self.origin + self.size)
+    /// The plan rectangle's corners, counter-clockwise from `origin`.
+    pub fn corners(&self) -> [DVec2; 4] {
+        self.turned(rectangle(DVec2::ZERO, self.size))
+    }
+
+    /// The unit vectors of the rectangle's own x and y, exact for whole
+    /// quarter turns.
+    pub fn axes(&self) -> (DVec2, DVec2) {
+        let (sin, cos) = sin_cos(self.rotation);
+        (DVec2::new(cos, sin), DVec2::new(-sin, cos))
+    }
+
+    /// `points`, given in the rectangle's own coordinates from `origin`,
+    /// in plan.
+    fn turned<const N: usize>(&self, points: [DVec2; N]) -> [DVec2; N] {
+        let (u, v) = self.axes();
+        points.map(|p| self.origin + u * p.x + v * p.y)
     }
 
     /// The part `part` of this element and its rectangle: its cell of the
@@ -189,8 +213,8 @@ impl Dummy {
             return None;
         }
         let cell = self.size / 3.0;
-        let low = self.origin + cell * DVec2::new(f64::from(i % 3), f64::from(i / 3));
-        Some((part, rectangle(low, low + cell)))
+        let low = cell * DVec2::new(f64::from(i % 3), f64::from(i / 3));
+        Some((part, self.turned(rectangle(low, low + cell))))
     }
 }
 
@@ -236,7 +260,7 @@ impl Kind for Dummy {
         template_defaults: None,
         fields: &FIELDS,
         part_roles: &ROLES,
-        transforms: TransformSupport::TRANSLATION,
+        transforms: TransformSupport::UPRIGHT.without(TransformClass::PlanReflection),
     };
 
     type Part = DummyPart;
@@ -282,12 +306,29 @@ impl Kind for Dummy {
         Ok(self.clone())
     }
 
-    /// Only translations: an axis-aligned rectangle cannot represent a
-    /// rotated or mirrored one.
-    fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
-        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+    /// Moves, plan and vertical, rotations and scales (EDT-001, EDT-006);
+    /// a mirror is refused, so that the registry tests have a kind that
+    /// declares a plan transformation unsupported (EDT-007). A scale by
+    /// different factors along x and y is refused unless the rectangle is
+    /// turned by whole quarter turns: otherwise its image is a
+    /// parallelogram.
+    fn transform(&self, t: &Transform, ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
+        let (plan, dz) = super::upright_parts(t, &Self::DESCRIPTOR)?;
+        let (u, v) = self.axes();
+        let (u_image, v_image) = (plan.transform_vector2(u), plan.transform_vector2(v));
+        // Unit axes, so the scale of the rounding of their images' dot
+        // product is the product of their lengths.
+        if !near_zero(u_image.dot(v_image), u_image.length() * v_image.length()) {
+            return Err(TransformError::unsupported(&Self::DESCRIPTOR, t.class()));
+        }
+        // The plan map is a rotation, a translation or a scale along the
+        // rectangle's axes, so its own x turns by the angle of the map's x.
+        let turn = plan.matrix2.x_axis.y.atan2(plan.matrix2.x_axis.x);
         Ok(Transformed::new(Self {
             origin: plan.transform_point2(self.origin),
+            size: self.size * DVec2::new(u_image.length(), v_image.length()),
+            rotation: self.rotation + turn,
+            link: self.link.moved_up(dz, ctx)?,
             ..self.clone()
         }))
     }

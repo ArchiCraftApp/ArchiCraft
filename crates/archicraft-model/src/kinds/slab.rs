@@ -13,7 +13,7 @@ use crate::project::{DefaultsSlot, Project};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
-use crate::transform::{Transform, TransformContext, TransformError, TransformSupport, Transformed};
+use crate::transform::{Transform, TransformContext, TransformError, TransformNote, TransformSupport, Transformed};
 use crate::validate;
 
 /// Which face of a slab its elevation refers to (SLB-002).
@@ -189,7 +189,7 @@ impl Kind for Slab {
         template_defaults: Some(template_defaults),
         fields: FIELDS,
         part_roles: &[],
-        transforms: TransformSupport::PLAN_RIGID,
+        transforms: TransformSupport::UPRIGHT,
     };
 
     type Part = SlabPart;
@@ -207,13 +207,27 @@ impl Kind for Slab {
         validate::validate_slab(self)
     }
 
-    /// Keeps the outline counter-clockwise and the holes clockwise, also
-    /// when mirrored (SLB-001).
+    /// Transforms the outline and holes in plan, keeping the outline
+    /// counter-clockwise and the holes clockwise (SLB-001); a vertical move
+    /// changes the elevation offset; a scale keeps the thickness, with a
+    /// note (EDT-001, EDT-006).
+    ///
+    /// A mirror reverses every ring and keeps its first node first, so the
+    /// parts of a ring of `n` nodes map as follows (SEL-008,
+    /// [`PartRef::Node`], [`PartRef::Edge`]): node `j` becomes node
+    /// `(n - j) mod n`, and edge `j`, from node `j` to node `j + 1`, becomes
+    /// edge `(n - 1 - j) mod n`, run the other way. Every other
+    /// transformation keeps the indices.
     fn transform(&self, t: &Transform, _ctx: &TransformContext<'_>) -> Result<Transformed<Self>, TransformError> {
-        let plan = super::plan_part(t, &Self::DESCRIPTOR)?;
+        let (plan, dz) = super::upright_parts(t, &Self::DESCRIPTOR)?;
         let mut slab = self.clone();
         transform_outline(&mut slab.outline, &plan);
-        Ok(Transformed::new(slab))
+        slab.offset += dz;
+        let mut result = Transformed::new(slab);
+        if super::scales(t) {
+            result.notes.push(TransformNote::NotScaled { parameter: "thickness" });
+        }
+        Ok(result)
     }
 
     /// The reference face is at the offset above the home storey (SLB-002).
