@@ -13,6 +13,7 @@ use crate::commands::{CommandId, Keymap, Origin, Target};
 use crate::document::Document;
 use crate::input::{Frame2d, InputConsumer, PointInput, SnapIndex};
 use crate::persistence::prefs::Preferences;
+use crate::region::SelectionRegion;
 use crate::tools::{TextEditor, ToolKind, ToolState, UserOriginTool};
 use crate::tr;
 use crate::views::filter::{AcceptAll, ViewFilter};
@@ -143,6 +144,10 @@ pub struct Workspace {
     /// that switching views keeps it (VIEW-045). Selection changes are no
     /// undo steps.
     pub selection: Selection,
+    /// The persistent selection region (SEL-005), if one is drawn: Select
+    /// all takes only what lies in it (SEL-004). Workspace state in model
+    /// coordinates, neither saved nor an undo step.
+    pub selection_region: Option<SelectionRegion>,
     /// The view filter of each pane that has one (SEL-007); the others
     /// accept every element. Kept here rather than in the panes' states,
     /// which a pane takes out of the workspace while it runs its frame.
@@ -194,6 +199,7 @@ impl Workspace {
             frames: InputFrames::default(),
             input: PointInput::default(),
             selection: Selection::new(),
+            selection_region: None,
             view_filters: HashMap::new(),
             groups_suspended: false,
             hover: None,
@@ -223,6 +229,7 @@ impl Workspace {
         self.tool.editor = None;
         self.frames = InputFrames::default();
         self.selection = Selection::new();
+        self.selection_region = None;
         self.view_filters.clear();
         self.hover = None;
         self.hover_3d = None;
@@ -713,24 +720,34 @@ impl Workspace {
         }
     }
 
-    /// Selects every element of the active tool's kind on the active
-    /// storey, or of every kind with the selection and the measure tool
-    /// (SEL-004), with the groups they belong to (ELM-015), as far as the
-    /// active pane lets select them (SEL-007).
+    /// Selects every element of the active tool's kind, or of every kind
+    /// with the selection and the measure tool (SEL-004), that the active
+    /// view shows: what the plan of a plan pane draws, the elements with a
+    /// body in a 3D pane, which draws no texts, and every element without
+    /// an active pane. A selection region, if there is one, takes the place of the
+    /// view: then the elements partially inside it on its storeys are
+    /// selected ([`SelectionRegion::members`]). Either way the groups they
+    /// belong to come along (ELM-015), and only what the active pane lets
+    /// select (SEL-007).
     pub fn select_all(&mut self) {
-        let project = &self.doc.project;
         let kind = self.tool.kind.element_kind();
         let pane = self.active_pane;
-        let storey = match pane {
-            Some(Pane::Plan(s)) => Some(s),
-            _ => None,
+        let shown: Vec<ElementId> = match (&self.selection_region, pane) {
+            (Some(region), _) => region.members(&mut self.doc),
+            (None, Some(Pane::Plan(storey))) => crate::views::plan::plan_contents_in(&mut self.doc, storey, None),
+            (None, Some(Pane::View3d(_))) => {
+                let elements = self.doc.project.elements.values();
+                elements
+                    .filter(|e| e.kind.descriptor().has_body)
+                    .map(|e| e.id)
+                    .collect()
+            }
+            (None, None) => self.doc.project.elements.keys().copied().collect(),
         };
-        let ids: Vec<ElementId> = project
-            .elements
-            .values()
-            .filter(|e| storey.is_none_or(|s| e.storey == s))
-            .filter(|e| kind.is_none_or(|k| e.tag() == k))
-            .map(|e| e.id)
+        let project = &self.doc.project;
+        let ids: Vec<ElementId> = shown
+            .into_iter()
+            .filter(|id| project.element(*id).is_some_and(|e| kind.is_none_or(|k| e.tag() == k)))
             .filter(|id| self.selectable(*id, pane))
             .collect();
         self.selection = self.expand_groups(&ids, pane).into_iter().collect();
@@ -750,6 +767,8 @@ mod tests {
 
     use super::*;
     use crate::input::{Effect, InputContext, KeyInput, Modifiers, SnapIndex, SurfaceFrame};
+    use crate::region::RegionStoreys;
+    use archicraft_geometry::SelectionShape;
 
     /// UND-003: switching to the slab tool with three pending chain points
     /// keeps the chain: its two walls are created as one undo step.
@@ -947,6 +966,165 @@ mod tests {
         // Hidden only in some panes, the slab stays selected (SEL-007).
         ws.prune_selection();
         assert_eq!(ws.selection.elements(), [slab]);
+    }
+
+    /// Adds `element` and returns its id.
+    fn add(ws: &mut Workspace, element: Element) -> ElementId {
+        let id = element.id;
+        assert!(ws.execute(Command::AddElements(vec![element])));
+        id
+    }
+
+    /// The storey above the ground storey of the default project.
+    fn upper_storey(ws: &Workspace) -> StoreyId {
+        let ground = ws.doc.project.storeys.ground();
+        ws.doc
+            .project
+            .storeys
+            .iter()
+            .map(|s| s.id)
+            .find(|&s| s != ground)
+            .unwrap()
+    }
+
+    /// On the ground storey: a wall on a slab, a column, a space and a text;
+    /// on the upper storey a wall. Returns the ground storey's elements in
+    /// model order, then the upper wall.
+    fn every_kind(ws: &mut Workspace) -> (Vec<ElementId>, ElementId) {
+        let (wall, slab) = wall_on_slab(ws);
+        let ground = ws.active_storey;
+        let p = &ws.doc.project;
+        let column = p.new_column(ground, DVec2::new(8.0, 0.0), 0.0, 0);
+        let square = vec![
+            DVec2::new(10.0, -2.0),
+            DVec2::new(14.0, -2.0),
+            DVec2::new(14.0, 2.0),
+            DVec2::new(10.0, 2.0),
+        ];
+        let space = p.new_space(ground, square, Vec::new(), 0);
+        let text = p.new_text(ground, DVec2::new(5.0, 1.0), "Hall", 0);
+        let upper = upper_storey(ws);
+        let upper_wall = ws
+            .doc
+            .project
+            .new_wall(upper, DVec2::new(0.0, 0.0), DVec2::new(4.0, 0.0), 0);
+        let ground_ids = vec![wall, slab, add(ws, column), add(ws, space), add(ws, text)];
+        (ground_ids, add(ws, upper_wall))
+    }
+
+    /// SEL-004: with the wall tool, Select all in a plan pane selects the
+    /// walls that pane's plan draws: not the slab, column, space or text
+    /// beside them, nor the wall of another storey's plan.
+    #[test]
+    fn select_all_with_the_wall_tool_takes_the_walls_of_the_active_plan() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let (ground_ids, upper_wall) = every_kind(&mut ws);
+        let ground = ws.active_storey;
+        ws.select_tool(ToolKind::Wall);
+        ws.active_pane = Some(Pane::Plan(ground));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [ground_ids[0]]);
+        ws.active_pane = Some(Pane::Plan(upper_storey(&ws)));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [upper_wall]);
+    }
+
+    /// SEL-004: with the selection tool, Select all in a plan pane selects
+    /// every kind its plan shows, the text included, and nothing of another
+    /// storey; a 3D pane selects every element it draws, all but the text.
+    #[test]
+    fn select_all_with_the_select_tool_takes_every_kind_of_the_active_view() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let (ground_ids, upper_wall) = every_kind(&mut ws);
+        ws.select_tool(ToolKind::Select);
+        ws.active_pane = Some(Pane::Plan(ws.active_storey));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), ground_ids);
+        ws.active_pane = Some(Pane::View3d(ViewId::new()));
+        ws.select_all();
+        let mut drawn = ground_ids[..4].to_vec();
+        drawn.push(upper_wall);
+        assert_eq!(ws.selected_ids(), drawn);
+        ws.select_tool(ToolKind::Text);
+        ws.select_all();
+        assert!(ws.selection.is_empty(), "the 3D view draws no texts");
+    }
+
+    /// SEL-004, SEL-005: a selection region limits Select all to the
+    /// elements partially inside it, a text by its anchor, on its storey,
+    /// whichever pane is active, or on every storey when it covers all; the
+    /// active tool's kind still applies, and without the region the plan's
+    /// whole content is selected again.
+    #[test]
+    fn a_selection_region_limits_select_all() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let (ground_ids, upper_wall) = every_kind(&mut ws);
+        let [wall, slab, _column, _space, text] = ground_ids[..] else {
+            unreachable!()
+        };
+        let ground = ws.active_storey;
+        // Across the wall's east end and the slab's east edge, around the
+        // text's anchor at (5, 1), short of the column at x = 8.
+        ws.selection_region = Some(SelectionRegion {
+            shape: SelectionShape::Rect(DVec2::new(3.0, -1.0), DVec2::new(6.0, 1.5)),
+            storey: ground,
+            storeys: RegionStoreys::Current,
+        });
+        ws.active_pane = Some(Pane::Plan(upper_storey(&ws)));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall, slab, text]);
+        ws.select_tool(ToolKind::Wall);
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall]);
+
+        ws.selection_region.as_mut().unwrap().storeys = RegionStoreys::All;
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall, upper_wall]);
+        ws.select_tool(ToolKind::Select);
+        ws.active_pane = Some(Pane::View3d(ViewId::new()));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall, slab, text, upper_wall]);
+
+        // A polygon away from everything selects nothing.
+        ws.selection_region.as_mut().unwrap().shape = SelectionShape::Polygon(vec![
+            DVec2::new(20.0, 20.0),
+            DVec2::new(22.0, 20.0),
+            DVec2::new(21.0, 22.0),
+        ]);
+        ws.select_all();
+        assert!(ws.selection.is_empty());
+        assert_eq!(status_text(&ws), "0 elements selected");
+
+        ws.selection_region = None;
+        ws.active_pane = Some(Pane::Plan(ground));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), ground_ids);
+    }
+
+    /// SEL-004, SEL-007: a pane's view filter keeps applying within a
+    /// selection region: a plan or 3D pane that hides slabs never selects
+    /// the slab the region covers.
+    #[test]
+    fn select_all_in_a_region_keeps_the_view_filter() {
+        let mut ws = Workspace::new(Document::new(default_metric_project(), 100), Preferences::default());
+        let (wall, slab) = wall_on_slab(&mut ws);
+        let ground = ws.active_storey;
+        let filtered_3d = Pane::View3d(ViewId::new());
+        ws.set_view_filter(Pane::Plan(ground), Arc::new(NoSlabs));
+        ws.set_view_filter(filtered_3d, Arc::new(NoSlabs));
+        ws.selection_region = Some(SelectionRegion {
+            shape: SelectionShape::Rect(DVec2::new(-5.0, -5.0), DVec2::new(10.0, 5.0)),
+            storey: ground,
+            storeys: RegionStoreys::All,
+        });
+        for pane in [Pane::Plan(ground), filtered_3d] {
+            ws.active_pane = Some(pane);
+            ws.select_all();
+            assert_eq!(ws.selected_ids(), [wall], "{pane:?}");
+        }
+        ws.active_pane = Some(Pane::View3d(ViewId::new()));
+        ws.select_all();
+        assert_eq!(ws.selected_ids(), [wall, slab]);
     }
 
     /// SEL-007: an element whose layer is hidden is dropped from the

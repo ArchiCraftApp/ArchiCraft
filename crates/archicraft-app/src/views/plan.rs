@@ -23,6 +23,7 @@ use super::area::{AreaInput, AreaShape, AreaStep};
 use super::camera::{Camera2d, ZoomHistory};
 use super::transfer::{self, TransferMode};
 use crate::commands::{CommandId, view_keys};
+use crate::document::Document;
 use crate::input::{
     ConstraintReference, CursorState, Effect, Expect, Frame2d, Guide, GuideShape, Hovered, InputConsumer, InputContext,
     InputSettings, KeyInput, Modifiers, Outcome, PointInput, PointerEvent, Resolved, SnapIndex, SnapKind, SurfaceFrame,
@@ -511,6 +512,28 @@ fn texts_in_shape(
         })
         .map(|(id, _)| id)
         .collect()
+}
+
+/// What the plan of `storey` shows (SEL-004): the elements its drawing
+/// draws, spaces included, then its texts; with `area`, only those the area
+/// catches, a text by its anchor, since the size of a text on screen
+/// depends on a view's zoom. Elements on hidden layers are not shown; view
+/// filters are the caller's to apply (SEL-007). Texts are the only kind
+/// without a body a plan draws today: each further one (dimensions,
+/// markers, ANN-002) must be added here, or Select all and the selection
+/// region leave it out.
+pub(crate) fn plan_contents_in(doc: &mut Document, storey: StoreyId, area: Option<&SelectionArea>) -> Vec<ElementId> {
+    let plan = doc.plan(storey);
+    let mut ids = match area {
+        Some(area) => plan.in_shape(area),
+        None => plan.elements.iter().map(|e| e.id).collect(),
+    };
+    ids.extend(
+        storey_texts(&doc.project, storey)
+            .filter(|(_, text)| area.is_none_or(|area| area.contains(text.anchor)))
+            .map(|(id, _)| id),
+    );
+    ids
 }
 
 /// The selection shape `shape` in plan on screen, through `to_screen`: a
