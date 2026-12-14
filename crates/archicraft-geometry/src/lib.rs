@@ -30,7 +30,10 @@ pub use evaluate::{
 };
 pub use kinds::{EvalContext, GeometryKind};
 pub use mesh::{MeshIssue, TriMesh};
-pub use plan::{Candidate, Hit, PickMode, PickTolerance, PlanDrawing, PlanStamp, ViewRange, plan_drawing};
+pub use plan::{
+    Candidate, Containment, Hit, PickMode, PickTolerance, PlanDrawing, PlanStamp, SelectionArea, SelectionShape,
+    ViewRange, plan_drawing,
+};
 pub use space::{RegionError, SpaceRegions, space_region};
 
 /// Why an element has no geometry (UI-012). [`GeometryError::message`]

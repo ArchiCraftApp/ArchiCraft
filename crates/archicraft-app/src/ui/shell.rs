@@ -16,6 +16,7 @@ use crate::input::InputMode;
 use crate::persistence::prefs::MAX_TOOLBOX_COLUMNS;
 use crate::tools::ToolKind;
 use crate::tr;
+use crate::views::area::{AreaInput, AreaShape};
 use crate::views::transfer::TransferMode;
 use crate::workspace::{Consumer, Pane, Workspace};
 
@@ -223,6 +224,23 @@ fn problems_label(ws: &Workspace, count: usize) -> String {
     tr!("status-problems", count = count, count_text = ws.count_text(count))
 }
 
+/// The prompt of the Select tool (SEL-001, SEL-003): its clicks and the
+/// area selection of its shape, or the next step of the area selection
+/// being drawn in the active plan.
+fn select_prompt(ws: &Workspace) -> String {
+    let area = match ws.active_pane {
+        Some(Pane::Plan(storey)) => ws.plan_views.get(&storey).and_then(|view| view.area_input()),
+        _ => None,
+    };
+    match (area, ws.prefs.area_shape) {
+        (Some(AreaInput::Width { .. }), _) => tr!("status-prompt-area-width"),
+        (Some(AreaInput::Polygon { .. }), _) => tr!("status-prompt-area-polygon"),
+        (_, AreaShape::Rectangle) => tr!("status-prompt-select"),
+        (_, AreaShape::RotatedRectangle) => tr!("status-prompt-select-rotated"),
+        (_, AreaShape::Polygon) => tr!("status-prompt-select-polygon"),
+    }
+}
+
 /// The status line (UI-001): the prompt for the next input step, the
 /// measurement of the measure tool, the last message, the problem count,
 /// the indicators of suspended groups (ELM-015) and of contour detection
@@ -247,7 +265,7 @@ pub fn status_bar(ui: &mut Ui, ws: &Workspace, cx: &CommandCtx, problem_count: u
         };
         let prompt = prompt.unwrap_or_else(|| {
             ws.tool.editor_step().or_else(|| ws.consumer().step()).map_or_else(
-                || tr!("status-prompt-select"),
+                || select_prompt(ws),
                 |step| {
                     let mut line = step.status_line();
                     // INP-020: the prompts name clicks, which take points in both

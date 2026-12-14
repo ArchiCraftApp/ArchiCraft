@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use archicraft_geometry::geo::{LineString, Polygon};
+use archicraft_geometry::plan::SelectionArea;
 use archicraft_model::glam::DVec2;
 use archicraft_model::{AnchorPos, DrawingScale, TextAlign};
 use egui::emath::{Rot2, TSTransform};
@@ -79,39 +81,18 @@ impl LaidOutText {
         (0.0..=self.extent.x).contains(&local.x) && (0.0..=self.extent.y).contains(&local.y)
     }
 
-    /// Whether an area selection over the screen rectangle `area` catches
-    /// the block (SEL-003, ANN-007): with `fully` when all four corners of
-    /// its quad lie inside the area, otherwise when the quad and the area
-    /// overlap.
-    pub fn in_rect(&self, area: Rect, fully: bool) -> bool {
-        if fully {
-            return self.quad.iter().all(|p| area.contains(*p));
-        }
-        let corners = [
-            area.left_top(),
-            area.right_top(),
-            area.right_bottom(),
-            area.left_bottom(),
-        ];
-        let edges = |points: [Pos2; 4]| (0..4).map(move |i| (points[i], points[(i + 1) % 4]));
-        self.quad.iter().any(|p| area.contains(*p))
-            || corners.iter().any(|p| self.hit(*p))
-            || edges(self.quad).any(|a| edges(corners).any(|b| segments_cross(a, b)))
+    /// Whether the area selection `area` on screen catches the block (SEL-003,
+    /// ANN-007): fully inside when its whole quad lies inside the area,
+    /// otherwise as soon as the quad and the area overlap.
+    pub fn in_shape(&self, area: &SelectionArea) -> bool {
+        let corners = self.quad.map(|p| DVec2::new(f64::from(p.x), f64::from(p.y)));
+        let edges: Vec<[DVec2; 2]> = (0..4).map(|i| [corners[i], corners[(i + 1) % 4]]).collect();
+        let quad = Polygon::new(
+            LineString::from(corners.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()),
+            Vec::new(),
+        );
+        area.catches(&edges, &[&quad])
     }
-}
-
-/// Whether the segments `a` and `b` cross or touch; collinear segments
-/// touch only where they share a point.
-fn segments_cross((p, q): (Pos2, Pos2), (r, s): (Pos2, Pos2)) -> bool {
-    let side = |a: Pos2, b: Pos2, c: Pos2| (b - a).x * (c - a).y - (b - a).y * (c - a).x;
-    let (d1, d2) = (side(r, s, p), side(r, s, q));
-    let (d3, d4) = (side(p, q, r), side(p, q, s));
-    if d1 * d2 < 0.0 && d3 * d4 < 0.0 {
-        return true;
-    }
-    // `c`, on the line through `a` and `b` (`d` is zero), within the segment.
-    let on = |a: Pos2, b: Pos2, c: Pos2, d: f32| d == 0.0 && Rect::from_two_pos(a, b).contains(c);
-    on(r, s, p, d1) || on(r, s, q, d2) || on(p, q, r, d3) || on(p, q, s, d4)
 }
 
 /// The reading direction a text is drawn at: never upside down, vertical
@@ -236,6 +217,8 @@ mod tests {
     use std::f64::consts::FRAC_PI_2;
 
     use archicraft_model::ANGLE_TOLERANCE;
+
+    use archicraft_geometry::plan::SelectionShape;
 
     use super::*;
 
@@ -478,34 +461,42 @@ mod tests {
         assert!(!laid.hit(bounds.left_bottom() + Vec2::new(1.0, -1.0)));
     }
 
+    /// The area selection over the screen rectangle `r`, taking only what
+    /// lies `fully` inside it, or also what lies partially inside it.
+    fn screen_area(r: Rect, fully: bool) -> SelectionArea {
+        let corner = |p: Pos2| DVec2::new(f64::from(p.x), f64::from(p.y));
+        SelectionArea::new(&SelectionShape::Rect(corner(r.min), corner(r.max)), fully)
+    }
+
     /// SEL-003, ANN-007: an area selection from left to right catches a
     /// text only with its whole quad inside, one from right to left as soon
     /// as the area overlaps the quad, also a rotated quad whose corners all
-    /// lie outside the area.
+    /// lie outside the area; an area beside the quad catches it only where
+    /// they share a point. A rotated area catches the rotated quad it lies
+    /// around.
     #[test]
-    fn in_rect_catches_the_quad_fully_or_by_overlap() {
+    fn in_shape_catches_the_quad_fully_or_by_overlap() {
         let ctx = context();
         let laid = lay_out(&ctx, &block("Living room"), 100, 100.0);
         let bounds = Rect::from_points(&laid.quad);
-        assert!(laid.in_rect(bounds.expand(1.0), true));
-        assert!(laid.in_rect(bounds.expand(1.0), false));
+        assert!(laid.in_shape(&screen_area(bounds.expand(1.0), true)));
+        assert!(laid.in_shape(&screen_area(bounds.expand(1.0), false)));
         let left_half = Rect::from_min_max(
             bounds.min - Vec2::splat(1.0),
             Pos2::new(bounds.center().x, bounds.max.y + 1.0),
         );
-        assert!(!laid.in_rect(left_half, true));
-        assert!(laid.in_rect(left_half, false));
+        assert!(!laid.in_shape(&screen_area(left_half, true)));
+        assert!(laid.in_shape(&screen_area(left_half, false)));
         // Beside the quad, its edges collinear with the quad's.
         let beside = bounds.translate(Vec2::new(bounds.width() + 5.0, 0.0));
-        assert!(!laid.in_rect(beside, false));
-        assert!(!segments_cross(
-            (Pos2::new(0.0, 0.0), Pos2::new(1.0, 0.0)),
-            (Pos2::new(2.0, 0.0), Pos2::new(3.0, 0.0))
-        ));
-        assert!(segments_cross(
-            (Pos2::new(0.0, 0.0), Pos2::new(2.0, 0.0)),
-            (Pos2::new(1.0, 0.0), Pos2::new(3.0, 0.0))
-        ));
+        assert!(!laid.in_shape(&screen_area(beside, false)));
+        // Above the quad, its bottom edge along the quad's top edge.
+        let above = Rect::from_min_max(
+            Pos2::new(bounds.center().x, bounds.min.y - 10.0),
+            Pos2::new(bounds.max.x + 10.0, bounds.min.y),
+        );
+        assert!(laid.in_shape(&screen_area(above, false)));
+        assert!(!laid.in_shape(&screen_area(above, true)));
 
         // A rotated quad crossed by a thin area that holds none of its
         // corners, and holds no corner of the area.
@@ -518,12 +509,21 @@ mod tests {
             100,
             100.0,
         );
-        let [a, _, c, _] = turned.quad;
+        let [a, b, c, _] = turned.quad;
         let centre = a + (c - a) / 2.0;
         let strip = Rect::from_center_size(centre, Vec2::new(1.0, 400.0));
         assert!(turned.quad.iter().all(|p| !strip.contains(*p)));
-        assert!(turned.in_rect(strip, false));
-        assert!(!turned.in_rect(strip, true));
+        assert!(turned.in_shape(&screen_area(strip, false)));
+        assert!(!turned.in_shape(&screen_area(strip, true)));
+        // A rotated rectangle a little larger than the quad, on its top edge.
+        let corner = |p: Pos2| DVec2::new(f64::from(p.x), f64::from(p.y));
+        let (along, across) = ((b - a).normalized(), (c - b).normalized());
+        let around = SelectionShape::rotated_rect(
+            corner(a - along * 2.0 - across * 2.0),
+            corner(b + along * 2.0 - across * 2.0),
+            corner(c + across * 2.0),
+        );
+        assert!(turned.in_shape(&SelectionArea::new(&around, true)));
     }
 
     /// ANN-007: text smaller than 1 pt on screen is not laid out and draws

@@ -10,6 +10,8 @@ use crate::i18n::os_locale::{self, OsNumberLocale};
 use crate::input::ConstraintReference;
 use crate::input::InputMode;
 use crate::input::InputSettings;
+use crate::views::area::AreaShape;
+use archicraft_geometry::plan::Containment;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeChoice {
@@ -67,6 +69,16 @@ pub struct Preferences {
     pub tracker_xyz: bool,
     /// Show the reference lines of all walls in plan views (WAL-007).
     pub show_reference_lines: bool,
+    /// The shape the Select tool's area selection draws in plan views
+    /// (SEL-003, default the rectangle). An unknown value reads as the
+    /// default and keeps the rest of the file.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub area_shape: AreaShape,
+    /// What the Select tool's area selection takes (SEL-003, default by the
+    /// drag direction). An unknown value reads as the default and keeps the
+    /// rest of the file.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub area_mode: Containment,
     /// Save projects as indented, human-readable IFCX instead of compact JSON
     /// (IFX-008, default off). Autosaves stay compact either way.
     pub indented_ifcx: bool,
@@ -102,6 +114,8 @@ impl Default for Preferences {
             input: InputSettings::default(),
             tracker_xyz: false,
             show_reference_lines: false,
+            area_shape: AreaShape::Rectangle,
+            area_mode: Containment::ByDirection,
             indented_ifcx: false,
             toolbox_columns: 1,
             browser_width: BROWSER_DEFAULT_WIDTH,
@@ -215,6 +229,8 @@ impl Preferences {
             input,
             tracker_xyz,
             show_reference_lines,
+            area_shape,
+            area_mode,
             indented_ifcx,
             toolbox_columns,
             browser_width,
@@ -245,6 +261,8 @@ impl Preferences {
             input,
             tracker_xyz,
             show_reference_lines,
+            area_shape,
+            area_mode,
             indented_ifcx,
             toolbox_columns,
             browser_width,
@@ -502,6 +520,42 @@ mod tests {
             std::fs::write(&path, file).unwrap();
             let read = Preferences::load(&path);
             assert_eq!(read.constraint_reference, ConstraintReference::XAxis, "{file}");
+            assert_eq!((read.author.as_str(), read.snap_radius), ("Ada", 12.0), "{file}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// SEL-003: the area selection's shape and mode default to the rectangle
+    /// and the mode by drag direction; both survive a restart, and a file
+    /// without them or with values this version does not know reads as the
+    /// defaults and keeps its other preferences.
+    #[test]
+    fn area_shape_and_mode_persist_and_fall_back_to_the_defaults() {
+        assert_eq!(
+            (Preferences::default().area_shape, Preferences::default().area_mode),
+            (AreaShape::Rectangle, Containment::ByDirection)
+        );
+        let dir = std::env::temp_dir().join(format!("archicraft-prefs-area-{}", std::process::id()));
+        let path = dir.join("preferences.json");
+        let prefs = Preferences {
+            area_shape: AreaShape::Polygon,
+            area_mode: Containment::FullyInside,
+            ..Preferences::default()
+        };
+        prefs.save(&path).unwrap();
+        assert_eq!(Preferences::load(&path), prefs);
+        for file in [
+            r#"{"author": "Ada", "snap_radius": 12.0}"#,
+            r#"{"author": "Ada", "area_shape": "Lasso", "area_mode": "Touching", "snap_radius": 12.0}"#,
+            r#"{"author": "Ada", "area_shape": 2, "area_mode": null, "snap_radius": 12.0}"#,
+        ] {
+            std::fs::write(&path, file).unwrap();
+            let read = Preferences::load(&path);
+            assert_eq!(
+                (read.area_shape, read.area_mode),
+                (AreaShape::Rectangle, Containment::ByDirection),
+                "{file}"
+            );
             assert_eq!((read.author.as_str(), read.snap_radius), ("Ada", 12.0), "{file}");
         }
         std::fs::remove_dir_all(&dir).unwrap();

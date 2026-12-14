@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use archicraft_geometry::plan::{FillMesh, PlanDrawing, polygon_rings};
+use archicraft_geometry::plan::{FillMesh, PlanDrawing, SelectionArea, SelectionShape, polygon_rings};
 use archicraft_model::glam::DVec2;
 use archicraft_model::units::{NumberFormat, UnitSettings};
 use archicraft_model::{AnchorPos, Command, DrawingScale, ElementId, Project, StoreyId, Text, TextAlign};
@@ -19,6 +19,7 @@ use egui::{
 };
 
 use super::annotation_draw::{LaidOutText, TextBlock, layout_text, paint};
+use super::area::{AreaInput, AreaShape, AreaStep};
 use super::camera::{Camera2d, ZoomHistory};
 use super::transfer::{self, TransferMode};
 use crate::commands::{CommandId, view_keys};
@@ -41,7 +42,10 @@ pub struct PlanViewState {
     pub scale: DrawingScale,
     pub zoom_history: ZoomHistory,
     fitted: bool,
-    area_start: Option<Pos2>,
+    /// The area selection being drawn (SEL-003).
+    area: Option<AreaInput>,
+    /// Enter asked to close the polygon of the area selection (SEL-003).
+    finish_area: bool,
     /// Where the view was drawn last frame, for view commands.
     pub last_rect: Rect,
     /// Last pick position and the index into its candidates (Tab cycling).
@@ -98,7 +102,8 @@ impl Default for PlanViewState {
             scale: DrawingScale::default(),
             zoom_history: ZoomHistory::default(),
             fitted: false,
-            area_start: None,
+            area: None,
+            finish_area: false,
             last_rect: Rect::NOTHING,
             pick: None,
             last_record: 0.0,
@@ -122,6 +127,11 @@ impl Default for PlanViewState {
 }
 
 impl PlanViewState {
+    /// The area selection being drawn in the view, if one is (SEL-003).
+    pub fn area_input(&self) -> Option<&AreaInput> {
+        self.area.as_ref()
+    }
+
     /// Records the camera before a navigation step, at most twice a second
     /// so that one wheel gesture is one step.
     fn record(&mut self, now: f64) {
@@ -483,25 +493,66 @@ fn layout_texts(
         .collect()
 }
 
-/// The texts of `storey`'s plan an area selection over the screen
-/// rectangle `area` catches (ANN-007, SEL-003): a laid-out text by its quad
-/// ([`LaidOutText::in_rect`]), one too small to be laid out by its anchor
-/// within the plan rectangle `min`..`max`.
-fn texts_in_rect(
+/// The texts of `storey`'s plan the area selection `on_screen` catches,
+/// the area `world` in plan (ANN-007, SEL-003): a laid-out text by its quad
+/// on screen ([`LaidOutText::in_shape`]), one too small to be laid out by
+/// its anchor inside the area in plan.
+fn texts_in_shape(
     project: &Project,
     storey: StoreyId,
     texts: &[(ElementId, LaidOutText)],
-    area: Rect,
-    (min, max): (DVec2, DVec2),
-    fully: bool,
+    on_screen: &SelectionArea,
+    world: &SelectionArea,
 ) -> Vec<ElementId> {
     storey_texts(project, storey)
         .filter(|(id, text)| match texts.iter().find(|(t, _)| t == id) {
-            Some((_, laid_out)) => laid_out.in_rect(area, fully),
-            None => text.anchor.cmpge(min).all() && text.anchor.cmple(max).all(),
+            Some((_, laid_out)) => laid_out.in_shape(on_screen),
+            None => world.contains(text.anchor),
         })
         .map(|(id, _)| id)
         .collect()
+}
+
+/// The selection shape `shape` in plan on screen, through `to_screen`: a
+/// rectangle stays one, as plan views do not turn.
+fn shape_on_screen(shape: &SelectionShape, to_screen: impl Fn(DVec2) -> Pos2) -> SelectionShape {
+    let on_screen = |p: DVec2| {
+        let q = to_screen(p);
+        DVec2::new(f64::from(q.x), f64::from(q.y))
+    };
+    match shape {
+        SelectionShape::Rect(a, b) => SelectionShape::Rect(on_screen(*a), on_screen(*b)),
+        SelectionShape::RotatedRect(corners) => SelectionShape::RotatedRect(corners.map(on_screen)),
+        SelectionShape::Polygon(corners) => SelectionShape::Polygon(corners.iter().map(|p| on_screen(*p)).collect()),
+    }
+}
+
+/// Draws an area selection's outline through the screen points `points`
+/// (SEL-003), closed or open: solid when it takes what lies `fully` inside,
+/// dashed otherwise, and tinted when `tinted`, as egui fills only convex
+/// outlines such as the rectangles. A closed outline within 4 square points
+/// draws nothing, so that the start of a drag does not flash.
+fn draw_area(painter: &egui::Painter, points: &[Pos2], (closed, tinted): (bool, bool), fully: bool, color: Color32) {
+    if Rect::from_points(points).area() <= 4.0 && closed {
+        return;
+    }
+    let stroke = Stroke::new(1.0, color);
+    let mut path = points.to_vec();
+    if closed {
+        if tinted {
+            painter.add(Shape::convex_polygon(
+                path.clone(),
+                color.gamma_multiply(0.08),
+                Stroke::NONE,
+            ));
+        }
+        path.extend(points.first());
+    }
+    if fully {
+        painter.add(Shape::line(path, stroke));
+    } else {
+        painter.extend(Shape::dashed_line(&path, stroke, 5.0, 4.0));
+    }
 }
 
 /// Elements under the plan point `world` at the screen point `pos` of the
@@ -1111,9 +1162,21 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         PlanInput::new(ws, storey, &surface, click_distance)
     });
 
+    // An area selection of another shape than the Select tool's ends, as
+    // does one waiting for clicks once the view no longer selects (SEL-003).
+    if state
+        .area
+        .as_ref()
+        .is_some_and(|area| area.kind() != ws.prefs.area_shape || (!selecting && !area.dragging()))
+    {
+        state.area = None;
+    }
+    // Clicks go to an area selection that waits for them (SEL-003).
+    let area_clicks = state.area.as_ref().is_some_and(|area| !area.dragging());
+
     // Hover: preselection for the selection tool (SEL-001).
     if let Some(world) = cursor_world {
-        if transfer.is_some() || (selecting && !ws.tool.is_drawing()) {
+        if transfer.is_some() || (selecting && !ws.tool.is_drawing() && !area_clicks) {
             let candidates = pick(
                 ws,
                 &plan,
@@ -1180,6 +1243,16 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     if !ui.input(|i| i.pointer.primary_down()) {
         state.editor_press = false;
     }
+    // Where the area selection takes a click (SEL-003): while it waits for
+    // clicks, or, with the polygon, on empty space, which starts it, so that
+    // clicks on elements still select them.
+    let area_click = cursor_world.filter(|_| {
+        response.clicked_by(PointerButton::Primary)
+            && selecting
+            && !swallowed
+            && (area_clicks
+                || (state.area.is_none() && ws.prefs.area_shape == AreaShape::Polygon && ws.hover.is_none()))
+    });
 
     // Clicks of the selection tool; a double-click on a text opens its
     // editor (ANN-007).
@@ -1199,6 +1272,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     } else if clicked
         && selecting
         && !swallowed
+        && area_click.is_none()
         && let Some(world) = cursor_world
     {
         let shift = ui.input(|i| i.modifiers.shift);
@@ -1309,36 +1383,53 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     state.pending.clear();
     state.guides.clear();
 
-    // Area selection (SEL-003): left to right = fully inside,
-    // right to left = touching. A drag from the press that committed the
-    // open text editor starts none (ANN-007).
-    if selecting && !swallowed && response.drag_started_by(PointerButton::Primary) {
-        state.area_start = response.interact_pointer_pos();
+    // Area selection (SEL-003) by the Select tool's shape and mode: a
+    // rectangle by a drag, a rotated rectangle by a drag of its base edge
+    // and a click for its width, a polygon by clicks, or a drag for its
+    // first edge, closed with Enter or a double-click (local_command cancels
+    // any with Esc). A drag from the press that committed the open text
+    // editor starts none (ANN-007).
+    let world_at = |p: Pos2| camera.to_world(rect, p);
+    if selecting && !swallowed && state.area.is_none() && response.drag_started_by(PointerButton::Primary) {
+        let start = ui.input(|i| i.pointer.press_origin()).map(world_at);
+        state.area = start.map(|start| AreaInput::drag(ws.prefs.area_shape, start));
     }
-    let mut area: Option<(Rect, bool)> = None;
-    if let (Some(start), Some(now_pos)) = (state.area_start, response.interact_pointer_pos().or(pointer)) {
-        area = Some((Rect::from_two_pos(start, now_pos), now_pos.x >= start.x));
-    }
-    if response.drag_stopped_by(PointerButton::Primary)
-        && let Some((r, fully)) = area.take()
-    {
-        state.area_start = None;
-        let a = camera.to_world(rect, r.left_bottom());
-        let b = camera.to_world(rect, r.right_top());
-        let shift = ui.input(|i| i.modifiers.shift);
-        let mut caught = plan.in_rect(a.min(b), a.max(b), fully);
-        caught.extend(texts_in_rect(
-            &ws.doc.project,
-            storey,
-            &state.texts,
-            r,
-            (a.min(b), a.max(b)),
-            fully,
-        ));
-        ws.select_area(pane, &caught, shift);
-    }
-    if !response.dragged_by(PointerButton::Primary) {
-        state.area_start = None;
+    let latest = response.interact_pointer_pos().or(pointer).map(world_at);
+    let finish = std::mem::take(&mut state.finish_area);
+    let step = match (state.area.take(), area_click) {
+        // A base edge shorter than a click's tolerance is no edge.
+        (Some(area), _) if response.drag_stopped_by(PointerButton::Primary) => {
+            latest.map_or(AreaStep::Cancelled, |end| {
+                let min_length = f64::from(ui.ctx().options(|o| o.input_options.max_click_dist)) / camera.scale;
+                area.released(end, min_length)
+            })
+        }
+        (Some(area), Some(_)) if response.double_clicked_by(PointerButton::Primary) => area.close(),
+        (Some(area), Some(p)) => area.clicked(p),
+        (Some(area), None) if finish => area.close(),
+        (Some(area), None) if area.dragging() && !response.dragged_by(PointerButton::Primary) => AreaStep::Cancelled,
+        (Some(area), None) => AreaStep::Open(area),
+        (None, Some(p)) => AreaStep::Open(AreaInput::Polygon { corners: vec![p] }),
+        (None, None) => AreaStep::Cancelled,
+    };
+    match step {
+        AreaStep::Open(area) => state.area = Some(area),
+        AreaStep::Cancelled => {}
+        AreaStep::Select { shape, left_to_right } => {
+            let fully = ws.prefs.area_mode.fully(left_to_right);
+            let on_screen = shape_on_screen(&shape, |p| camera.to_screen(rect, p));
+            let shift = ui.input(|i| i.modifiers.shift);
+            let world = SelectionArea::new(&shape, fully);
+            let mut caught = plan.in_shape(&world);
+            caught.extend(texts_in_shape(
+                &ws.doc.project,
+                storey,
+                &state.texts,
+                &SelectionArea::new(&on_screen, fully),
+                &world,
+            ));
+            ws.select_area(pane, &caught, shift);
+        }
     }
 
     // Drawing.
@@ -1362,21 +1453,16 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
             transfer_tooltip(&response, &preview);
         }
     }
-    if let Some((r, fully)) = area.filter(|(r, _)| r.area() > 4.0) {
-        let stroke = Stroke::new(1.0, palette.selection);
-        painter.rect_filled(r, 0.0, palette.selection.gamma_multiply(0.08));
-        if fully {
-            painter.rect_stroke(r, 0.0, stroke, StrokeKind::Middle);
-        } else {
-            let corners = [
-                r.left_top(),
-                r.right_top(),
-                r.right_bottom(),
-                r.left_bottom(),
-                r.left_top(),
-            ];
-            painter.extend(Shape::dashed_line(&corners, stroke, 5.0, 4.0));
-        }
+    // The area selection's outline: solid when it takes what lies fully
+    // inside, dashed when it takes what lies partially inside (SEL-003).
+    if let Some(area) = &state.area
+        && let Some(p) = latest
+    {
+        let fully = ws.prefs.area_mode.fully(area.left_to_right(p));
+        let (outline, closed) = area.outline(p);
+        let points: Vec<Pos2> = outline.iter().map(|q| camera.to_screen(rect, *q)).collect();
+        let tinted = !matches!(area, AreaInput::Polygon { .. });
+        draw_area(&painter, &points, (closed, tinted), fully, palette.selection);
     }
     if let (Some((resolved, tracker)), Some(p)) = (resolved, pointer) {
         let target = camera.to_screen(rect, resolved.point);
@@ -1722,9 +1808,15 @@ fn local_command(
         }
         view_keys::NEXT_FIELD => KeyInput::Tab,
         view_keys::REMOVE_LAST => KeyInput::Backspace,
+        view_keys::FINISH if matches!(state.area, Some(AreaInput::Polygon { .. })) => {
+            state.finish_area = true;
+            return;
+        }
         view_keys::FINISH => KeyInput::Enter,
-        // Esc ends a latched transfer mode first (ELM-003).
+        // Esc ends a latched transfer mode first (ELM-003), then the area
+        // selection being drawn (SEL-003); Enter closes its polygon.
         view_keys::CANCEL_STEP if ws.transfer.cancel() => return,
+        view_keys::CANCEL_STEP if state.area.take().is_some() => return,
         view_keys::CANCEL_STEP => KeyInput::Escape,
         _ => return,
     };

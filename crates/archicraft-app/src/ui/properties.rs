@@ -7,6 +7,7 @@
 //! element. Locked elements are counted but not changed.
 
 use archicraft_geometry::kinds::column::section_area;
+use archicraft_geometry::plan::Containment;
 use archicraft_model::command::relink_to_storey;
 use archicraft_model::fields::{FieldSpec, Section, fields_of};
 use archicraft_model::project::DefaultsSlot;
@@ -22,6 +23,7 @@ use crate::commands::{self, CommandCtx, CommandId, Origin, Registry, Target};
 use crate::input::{DivisionMode, DivisionScope, EQUAL_PARTS};
 use crate::tools::{ColumnMode, MeasureMode, SlabMode, SpaceMode, ToolKind, WallMode};
 use crate::tr;
+use crate::views::area::{AreaShape, CONTAINMENTS};
 use crate::workspace::{Request, Workspace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,6 +392,8 @@ pub fn strip_id() -> Id {
 enum Unit {
     Mode(CommandId),
     Measure(MeasureMode),
+    AreaShape,
+    AreaMode,
     Division,
     Empty,
     Summary,
@@ -409,7 +413,7 @@ impl Unit {
     /// derived values | Settings….
     fn group(self) -> u8 {
         match self {
-            Unit::Mode(_) | Unit::Measure(_) => 0,
+            Unit::Mode(_) | Unit::Measure(_) | Unit::AreaShape | Unit::AreaMode => 0,
             Unit::Division => 1,
             Unit::Empty | Unit::Summary => 2,
             Unit::Group(_) => 3,
@@ -456,7 +460,8 @@ fn modes(kind: ToolKind) -> Vec<CommandId> {
 }
 
 /// The strip's units in their order (UI-002): the active tool's methods and
-/// its division, then what is edited, its group, name and home storey, its
+/// its division, or, with nothing selected, the Select tool's area selection
+/// options, then what is edited, its group, name and home storey, its
 /// fields by group, its lock and snap toggles, its derived values and the
 /// Settings button.
 fn units(ws: &Workspace, editing: Option<&Editing>, visible: &[&'static FieldSpec], derived: usize) -> Vec<Unit> {
@@ -469,6 +474,12 @@ fn units(ws: &Workspace, editing: Option<&Editing>, visible: &[&'static FieldSpe
         units.push(Unit::Division);
     }
     let Some(editing) = editing else {
+        // SEL-003: the Select tool's own settings, its area selection's shape
+        // and mode, while nothing is selected; a selection shows its values
+        // instead (UI-002).
+        if ws.tool.kind == ToolKind::Select {
+            units.extend([Unit::AreaShape, Unit::AreaMode]);
+        }
         units.push(Unit::Empty);
         return units;
     };
@@ -498,6 +509,8 @@ fn units(ws: &Workspace, editing: Option<&Editing>, visible: &[&'static FieldSpe
 fn key(unit: Unit, ws: &Workspace, st: &StripState<'_>) -> UnitKey {
     let name = match unit {
         Unit::Division => format!("division:{}", division_label(ws.prefs.input.division)),
+        Unit::AreaShape => format!("area-shape:{}", area_shape_label(ws.prefs.area_shape)),
+        Unit::AreaMode => format!("area-mode:{}", containment_label(ws.prefs.area_mode)),
         Unit::Summary => format!("summary:{}", st.summary),
         Unit::Group(group) => format!("group:{}", ws.doc.project.group(group).map_or("", |g| g.name.as_str())),
         Unit::Field(spec) => format!("field:{}", spec.key),
@@ -598,6 +611,8 @@ fn draw_unit(ui: &mut Ui, ws: &mut Workspace, st: &mut StripState<'_>, unit: Uni
             }
         }
         Unit::Division => division(ui, ws),
+        Unit::AreaShape => area_shape(ui, ws),
+        Unit::AreaMode => area_mode(ui, ws),
         Unit::Empty => {
             ui.label(egui::RichText::new(tr!("dlg-properties-nothing-selected")).weak());
         }
@@ -838,6 +853,48 @@ fn division(ui: &mut Ui, ws: &mut Workspace) {
         ws.prefs.input = input;
     }
     if (input != before && !editing) || ended {
+        ws.requests.push(Request::SavePreferences);
+    }
+}
+
+/// The name of an area selection shape in the Select tool's control.
+fn area_shape_label(shape: AreaShape) -> String {
+    match shape {
+        AreaShape::Rectangle => tr!("tool-area-shape-rectangle"),
+        AreaShape::RotatedRectangle => tr!("tool-area-shape-rotated"),
+        AreaShape::Polygon => tr!("tool-area-shape-polygon"),
+    }
+}
+
+/// The name of a containment mode in the Select tool's control.
+fn containment_label(mode: Containment) -> String {
+    match mode {
+        Containment::FullyInside => tr!("tool-area-mode-fully"),
+        Containment::PartiallyInside => tr!("tool-area-mode-partially"),
+        Containment::ByDirection => tr!("tool-area-mode-direction"),
+    }
+}
+
+/// The Select tool's control of the shape its area selection draws in plan
+/// views (SEL-003), kept in the preferences.
+fn area_shape(ui: &mut Ui, ws: &mut Workspace) {
+    ui.label(tr!("tool-area-shape"))
+        .on_hover_text(tr!("tool-area-shape-hint"));
+    let shapes = AreaShape::ALL.map(|shape| (shape, area_shape_label(shape)));
+    if let Some(picked) = widgets::choice(ui, Id::new("area-shape"), Some(&ws.prefs.area_shape), &shapes, 150.0) {
+        ws.prefs.area_shape = picked;
+        ws.requests.push(Request::SavePreferences);
+    }
+}
+
+/// The Select tool's control of what its area selection takes (SEL-003),
+/// kept in the preferences.
+fn area_mode(ui: &mut Ui, ws: &mut Workspace) {
+    ui.label(tr!("tool-area-mode"))
+        .on_hover_text(tr!("tool-area-mode-hint"));
+    let modes = CONTAINMENTS.map(|mode| (mode, containment_label(mode)));
+    if let Some(picked) = widgets::choice(ui, Id::new("area-mode"), Some(&ws.prefs.area_mode), &modes, 130.0) {
+        ws.prefs.area_mode = picked;
         ws.requests.push(Request::SavePreferences);
     }
 }
