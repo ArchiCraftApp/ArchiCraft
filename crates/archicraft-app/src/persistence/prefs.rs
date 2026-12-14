@@ -11,7 +11,7 @@ use crate::input::ConstraintReference;
 use crate::input::InputMode;
 use crate::input::InputSettings;
 use crate::views::area::AreaShape;
-use archicraft_geometry::plan::Containment;
+use archicraft_geometry::plan::{Containment, PickMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeChoice {
@@ -79,6 +79,10 @@ pub struct Preferences {
     /// rest of the file.
     #[serde(deserialize_with = "lenient_or_default")]
     pub area_mode: Containment,
+    /// Whether clicks and the hover in plan views pick elements by their
+    /// edges and nodes only, not inside their bodies (SEL-002, default
+    /// off).
+    pub pick_edges_and_nodes_only: bool,
     /// Save projects as indented, human-readable IFCX instead of compact JSON
     /// (IFX-008, default off). Autosaves stay compact either way.
     pub indented_ifcx: bool,
@@ -116,6 +120,7 @@ impl Default for Preferences {
             show_reference_lines: false,
             area_shape: AreaShape::Rectangle,
             area_mode: Containment::ByDirection,
+            pick_edges_and_nodes_only: false,
             indented_ifcx: false,
             toolbox_columns: 1,
             browser_width: BROWSER_DEFAULT_WIDTH,
@@ -160,6 +165,15 @@ fn lenient_or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(
 }
 
 impl Preferences {
+    /// What clicks and the hover in plan views pick (SEL-002).
+    pub fn pick_mode(&self) -> PickMode {
+        if self.pick_edges_and_nodes_only {
+            PickMode::EdgesNodesOnly
+        } else {
+            PickMode::BodiesEdgesNodes
+        }
+    }
+
     /// Loads preferences; a missing or unreadable file gives the defaults.
     pub fn load(path: &Path) -> Self {
         match std::fs::read(path) {
@@ -231,6 +245,7 @@ impl Preferences {
             show_reference_lines,
             area_shape,
             area_mode,
+            pick_edges_and_nodes_only,
             indented_ifcx,
             toolbox_columns,
             browser_width,
@@ -263,6 +278,7 @@ impl Preferences {
             show_reference_lines,
             area_shape,
             area_mode,
+            pick_edges_and_nodes_only,
             indented_ifcx,
             toolbox_columns,
             browser_width,
@@ -469,6 +485,26 @@ mod tests {
         assert_eq!(Preferences::load(&path), prefs);
         std::fs::write(&path, r#"{"author": "Ada"}"#).unwrap();
         assert!(!Preferences::load(&path).tracker_xyz);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// SEL-002: picking by edges and nodes only is off by default, survives
+    /// a restart, and older files read as off.
+    #[test]
+    fn pick_edges_and_nodes_only_defaults_to_off_and_persists() {
+        assert_eq!(Preferences::default().pick_mode(), PickMode::BodiesEdgesNodes);
+        let dir = std::env::temp_dir().join(format!("archicraft-prefs-pick-{}", std::process::id()));
+        let path = dir.join("preferences.json");
+        let prefs = Preferences {
+            pick_edges_and_nodes_only: true,
+            ..Preferences::default()
+        };
+        prefs.save(&path).unwrap();
+        let read = Preferences::load(&path);
+        assert_eq!(read, prefs);
+        assert_eq!(read.pick_mode(), PickMode::EdgesNodesOnly);
+        std::fs::write(&path, r#"{"author": "Ada"}"#).unwrap();
+        assert!(!Preferences::load(&path).pick_edges_and_nodes_only);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

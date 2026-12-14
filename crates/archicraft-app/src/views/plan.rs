@@ -8,10 +8,14 @@
 
 use std::sync::Arc;
 
-use archicraft_geometry::plan::{FillMesh, PlanDrawing, SelectionArea, SelectionShape, polygon_rings};
+use archicraft_geometry::plan::{
+    FillMesh, PickMode, PickTolerance, PlanDrawing, SelectionArea, SelectionShape, polygon_rings,
+};
 use archicraft_model::glam::DVec2;
 use archicraft_model::units::{NumberFormat, UnitSettings};
-use archicraft_model::{AnchorPos, Command, DrawingScale, ElementId, Project, StoreyId, Text, TextAlign};
+use archicraft_model::{
+    AnchorPos, Command, DrawingScale, Element, ElementId, LockCause, Project, StoreyId, Text, TextAlign,
+};
 use egui::epaint::Vertex;
 use egui::{
     Align2, Color32, CursorIcon, Event, FontId, Key, Mesh, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
@@ -59,6 +63,10 @@ pub struct PlanViewState {
     /// The label drawn beside the cursor last frame: the tracker and the
     /// snap kind (INP-002, INP-008).
     pub label: Option<String>,
+    /// The label drawn beside the hovered element last frame: its name and
+    /// kind, what locks it and its place among the candidates under the
+    /// cursor (SEL-001, ELM-013).
+    pub hover_label: Option<String>,
     /// The division points of the hovered edge drawn as ticks last frame
     /// (INP-010).
     pub ticks: Vec<DVec2>,
@@ -111,6 +119,7 @@ impl Default for PlanViewState {
             tracker: None,
             glyph: None,
             label: None,
+            hover_label: None,
             ticks: Vec::new(),
             preview: Vec::new(),
             pending: Vec::new(),
@@ -578,20 +587,56 @@ fn draw_area(painter: &egui::Painter, points: &[Pos2], (closed, tinted): (bool, 
     }
 }
 
+/// How far from a line a pick still hits it, in screen points (SEL-002,
+/// Appendix D.1); nodes hit within the snap radius.
+pub const PICK_TOLERANCE_PX: f64 = 4.0;
+
+/// The label beside the element under the cursor in a plan (SEL-001,
+/// ELM-013): its name and kind; what locks it, the element itself, its
+/// layer by name or both, if anything does; and with several candidates
+/// under the cursor the highlighted one's `place`, counted from one, among
+/// them, with the key that cycles them if one is bound.
+pub fn hover_label(
+    project: &Project,
+    element: &Element,
+    place: Option<(usize, usize)>,
+    next_key: Option<String>,
+) -> String {
+    let mut lines = vec![tr!(
+        "view-plan-hover",
+        name = element.name.as_str(),
+        kind = tr!(element.tag().label_key())
+    )];
+    lines.extend(project.lock_cause(element).map(|cause| match cause {
+        LockCause::Element => tr!("view-plan-hover-locked"),
+        LockCause::Layer { name } => tr!("view-plan-hover-locked-layer", layer = name),
+        LockCause::Both { layer } => tr!("view-plan-hover-locked-both", layer = layer),
+    }));
+    if let Some((index, count)) = place {
+        lines.push(match next_key {
+            Some(key) => tr!("view-plan-hover-cycle", index = index, count = count, key = key),
+            None => tr!("view-plan-hover-place", index = index, count = count),
+        });
+    }
+    lines.join("\n")
+}
+
 /// Elements under the plan point `world` at the screen point `pos` of the
 /// plan view `plan` draws, topmost first (SEL-001): the text under the
 /// pointer, then the space whose stamp is under it, as texts and stamps are
-/// drawn on top in that order, then [`PlanDrawing::pick`]. Elements the
-/// view does not let select are left out (SEL-007,
+/// drawn on top in that order, then the [candidates](PlanDrawing::candidates)
+/// within `tolerance` that `mode` lets hit (SEL-002). Texts and stamps are
+/// picked by their glyphs in either mode: they have no body to leave out.
+/// Elements the view does not let select are left out (SEL-007,
 /// [`Workspace::is_selectable`]), so that a click or hover reaches what
 /// lies under them.
 pub(crate) fn pick(
     ws: &Workspace,
     plan: &PlanDrawing,
     (stamps, texts): (&LaidOutTexts, &LaidOutTexts),
-    world: DVec2,
-    pos: Pos2,
-    tolerance: f64,
+    (world, pos): (DVec2, Pos2),
+    tolerance: PickTolerance,
+    mode: PickMode,
 ) -> Vec<ElementId> {
     let mut candidates: Vec<ElementId> = texts
         .iter()
@@ -600,7 +645,7 @@ pub(crate) fn pick(
         .filter(|(_, text)| text.hit(pos))
         .map(|(id, _)| *id)
         .collect();
-    for id in plan.pick(world, tolerance) {
+    for id in plan.candidates(world, tolerance, mode).into_iter().map(|c| c.id) {
         if !candidates.contains(&id) {
             candidates.push(id);
         }
@@ -1166,7 +1211,14 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     };
     let pointer = response.hover_pos();
     let cursor_world = pointer.and_then(|p| surface.to_plane(screen(p)));
-    let pick_tolerance = 4.0 / camera.scale;
+    // Lines hit within the pick tolerance, nodes within the snap radius
+    // (SEL-002, Appendix D.1).
+    let tolerance = PickTolerance {
+        line: PICK_TOLERANCE_PX / camera.scale,
+        node: f64::from(ws.prefs.snap_radius) / camera.scale,
+    };
+    let pick_tolerance = tolerance.line;
+    let pick_mode = ws.prefs.pick_mode();
     let drawing_tool = ws.takes_points();
     let mods = ui.input(|i| modifiers(i.modifiers));
     // Parameter transfer (ELM-003): while its gesture is held or its mode
@@ -1197,22 +1249,26 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     // Clicks go to an area selection that waits for them (SEL-003).
     let area_clicks = state.area.as_ref().is_some_and(|area| !area.dragging());
 
-    // Hover: preselection for the selection tool (SEL-001).
+    // Hover: preselection for the selection tool (SEL-001), and the place
+    // of the highlighted candidate among several, counted from one.
+    let mut hover_place = None;
     if let Some(world) = cursor_world {
         if transfer.is_some() || (selecting && !ws.tool.is_drawing() && !area_clicks) {
             let candidates = pick(
                 ws,
                 &plan,
                 (&state.stamps, &state.texts),
-                world,
-                camera.to_screen(rect, world),
-                pick_tolerance,
+                (world, camera.to_screen(rect, world)),
+                tolerance,
+                pick_mode,
             );
             let index = match state.pick {
                 Some((p, i)) if p.distance(world) <= pick_tolerance => i,
                 _ => 0,
             };
-            ws.hover = candidates.get(index % candidates.len().max(1)).copied();
+            let count = candidates.len();
+            ws.hover = candidates.get(index % count.max(1)).copied();
+            hover_place = (count > 1).then(|| (index % count + 1, count));
         } else {
             ws.hover = None;
         }
@@ -1303,9 +1359,9 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
             ws,
             &plan,
             (&state.stamps, &state.texts),
-            world,
-            camera.to_screen(rect, world),
-            pick_tolerance,
+            (world, camera.to_screen(rect, world)),
+            tolerance,
+            pick_mode,
         );
         let index = match state.pick {
             Some((p, i)) if p.distance(world) <= pick_tolerance => i,
@@ -1549,21 +1605,28 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
             ws.perf.pointer_feedback();
         }
     }
+    state.hover_label = None;
     if let (Some(id), Some(p)) = (ws.hover, pointer)
         && let Some(e) = ws.doc.project.element(id)
     {
-        let text = crate::tr!(
-            "view-plan-hover",
-            name = e.name.as_str(),
-            kind = crate::tr!(e.tag().label_key())
-        );
-        painter.text(
-            p + egui::vec2(14.0, -14.0),
-            Align2::LEFT_BOTTOM,
-            text,
-            FontId::proportional(12.0),
-            palette.hover,
-        );
+        // The key is named only where it cycles the candidates: not while a
+        // modifier is held, such as the one that selects with a creation
+        // tool, nor while Tab belongs to point input.
+        let cycles = mods == Modifiers::default() && local_commands(ws).contains(&view_keys::CYCLE_CANDIDATES);
+        let next_key = ws
+            .keymap
+            .effective_bindings(view_keys::CYCLE_CANDIDATES)
+            .first()
+            .filter(|_| cycles)
+            .map(|binding| ui.ctx().format_shortcut(&binding.shortcut()));
+        let text = hover_label(&ws.doc.project, e, hover_place, next_key);
+        // Above the cursor, growing upwards, clear of the tracker label
+        // below it (INP-002).
+        let galley = painter.layout_no_wrap(text.clone(), FontId::proportional(12.0), palette.hover);
+        let at = Align2::LEFT_BOTTOM.anchor_size(p + egui::vec2(14.0, -14.0), galley.size());
+        painter.rect_filled(at.expand(3.0), 3.0, ui.visuals().extreme_bg_color.gamma_multiply(0.92));
+        painter.galley(at.min, galley, palette.hover);
+        state.hover_label = Some(text);
     }
 
     response.context_menu(|ui| context_menu(ui, ws, pane));
@@ -1821,10 +1884,14 @@ fn local_command(
         }
         view_keys::CYCLE_CANDIDATES => {
             // The next click selects the highlighted candidate (SEL-001).
+            // The cycle continues where it was kept while the cursor is
+            // still there, and starts anew at the cursor elsewhere, as the
+            // hover and the click read it.
             if let Some(world) = cursor_world {
+                let tolerance = PICK_TOLERANCE_PX / state.camera.scale;
                 state.pick = Some(match state.pick {
-                    Some((p, i)) => (p, i + 1),
-                    None => (world, 1),
+                    Some((p, i)) if p.distance(world) <= tolerance => (p, i + 1),
+                    _ => (world, 1),
                 });
             }
             return;
@@ -1941,6 +2008,31 @@ fn context_menu(ui: &mut Ui, ws: &mut Workspace, pane: Pane) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEL-001, ELM-013: the hover label names the element, then its lock,
+    /// then its place among the candidates, with the cycling key when one
+    /// is bound and without it otherwise.
+    #[test]
+    fn the_hover_label_orders_name_lock_and_place() {
+        use archicraft_model::samples::FixtureBuilder;
+
+        let mut fixture = FixtureBuilder::new("hover-label");
+        let ground = fixture.project().storeys.ground();
+        let wall = fixture.wall(ground, DVec2::ZERO, DVec2::new(4.0, 0.0));
+        fixture.edit(wall, |e| e.locked = true);
+        let project = fixture.finish();
+        let element = project.element(wall).unwrap();
+        let name = format!("{} · Wall", element.name);
+        assert_eq!(hover_label(&project, element, None, None), format!("{name}\nLocked"));
+        assert_eq!(
+            hover_label(&project, element, Some((2, 3)), None),
+            format!("{name}\nLocked\n2/3")
+        );
+        assert_eq!(
+            hover_label(&project, element, Some((1, 3)), Some("Tab".to_owned())),
+            format!("{name}\nLocked\n1/3 · Tab for next")
+        );
+    }
 
     /// VIEW-013: pan moves the camera's centre and zoom, fit, zoom to
     /// elements and previous and next zoom change its points per metre, but

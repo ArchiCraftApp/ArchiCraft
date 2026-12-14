@@ -2387,9 +2387,12 @@ fn the_layers_dialog_has_a_snaps_column() {
         harness.get_by_label(header);
     }
     let layer = harness.state_mut().workspace().doc.project.layers[0].id;
-    // Each row has the Visible, Locked and Snaps checkboxes, in this order.
+    // Each row has the Visible, Locked and Snaps checkboxes, in this order;
+    // the Select tool's checkbox in the properties strip (SEL-002) is not
+    // the dialog's.
     harness
         .query_all(By::new().role(Role::CheckBox))
+        .filter(|node| node.accesskit_node().label().as_deref() != Some("Pick edges and nodes only"))
         .nth(2)
         .unwrap()
         .click();
