@@ -1587,7 +1587,7 @@
       "status": "partial",
       "remaining_effort": "S",
       "evidence": "",
-      "gap": "Profiles and layer structures (skins) do not exist, so the zero-thickness-skin check is not implemented (only wall/slab thickness). Otherwise complete for walls and slabs.",
+      "gap": "Slab outlines are repaired on creation and on every edit (validate::repair_outline, crates/archicraft-model/src/validate.rs; tests/repair.rs, tests/repair_commands.rs), and a self-intersection is rejected with a message naming the ring and the place. Missing: profiles and layer structures (skins) do not exist, so the zero-thickness-skin check is not implemented (only wall/slab thickness); profile and space outlines are validated, not repaired (validate_slab_polygon); repairs and remaining invalid elements are not listed in the problems panel (UI-012).",
       "depends_on": []
     },
     {
@@ -1597,7 +1597,7 @@
       "status": "partial",
       "remaining_effort": "S",
       "evidence": "",
-      "gap": "Thresholds are compile-time constants, not project settings: MIN_EDGE_LENGTH and MIN_CORNER_ANGLE_DEG (crates/archicraft-model/src/validate.rs:24 and 26) and MODEL_TOLERANCE (crates/archicraft-model/src/tolerance.rs:41). ProjectSettings (crates/archicraft-model/src/project.rs:126) has no tolerance fields, the project settings dialog (project_window, crates/archicraft-app/src/ui/dialogs.rs:511) shows none, and project_attribute (crates/archicraft-ifcx/src/alpha/writer.rs:191) writes none. Short edges in rings are repaired (clean_ring, crates/archicraft-model/src/validate.rs:124), but sliver corners are rejected with a message (validate_ring, crates/archicraft-model/src/validate.rs:192), as are walls shorter than 0.1 mm (validate_wall, crates/archicraft-model/src/validate.rs:307), rather than repaired or listed in the problems panel (UI-012).",
+      "gap": "The thresholds are project settings in the model (ProjectSettings.repair: RepairThresholds, crates/archicraft-model/src/project.rs, range-checked by Command::SetSettings), and slab outlines merge vertices within MODEL_TOLERANCE and lose short edges and sliver spikes with a Repair note (History::last_notes). Missing: walls shorter than 0.1 mm, space boundaries and profiles still use the fixed constants MIN_EDGE_LENGTH and MIN_CORNER_ANGLE_DEG and reject slivers; the thresholds are not written to IFCX nor shown in the project settings dialog; repairs are not listed in the problems panel (UI-012).",
       "depends_on": []
     },
     {

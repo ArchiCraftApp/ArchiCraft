@@ -130,6 +130,11 @@ pub struct ProjectSettings {
     pub tessellation: Tessellation,
     /// The drafting grid shared by all plan views (INP-013).
     pub plan_grid: PlanGrid,
+    /// What validation repairs in outlines (EDT-019). Settings saved before
+    /// it existed, in the command journal and autosaves, load the
+    /// Appendix D.1 values.
+    #[serde(default)]
+    pub repair: RepairThresholds,
 }
 
 impl Default for ProjectSettings {
@@ -139,7 +144,53 @@ impl Default for ProjectSettings {
             cut_plane_height: 1.10,
             tessellation: Tessellation::default(),
             plan_grid: PlanGrid::default(),
+            repair: RepairThresholds::default(),
         }
+    }
+}
+
+/// The repair thresholds of outlines (EDT-019, Appendix D.1): edges
+/// shorter than `min_edge_length` and corners sharper than
+/// `min_corner_angle_deg` are removed by
+/// [`crate::validate::repair_outline`] and reported. Vertices closer than
+/// the model tolerance always merge (NFR-ACC-003).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RepairThresholds {
+    /// The shortest edge an outline keeps, in metres.
+    pub min_edge_length: f64,
+    /// The sharpest corner an outline keeps, in degrees.
+    pub min_corner_angle_deg: f64,
+}
+
+impl Default for RepairThresholds {
+    /// 0.1 mm and 0.1° (Appendix D.1).
+    fn default() -> Self {
+        use crate::validate::{MIN_CORNER_ANGLE_DEG, MIN_EDGE_LENGTH};
+        Self {
+            min_edge_length: MIN_EDGE_LENGTH,
+            min_corner_angle_deg: MIN_CORNER_ANGLE_DEG,
+        }
+    }
+}
+
+impl RepairThresholds {
+    /// Checks both thresholds against their ranges (EDT-019): the edge
+    /// length from the model tolerance to
+    /// [`crate::validate::MAX_REPAIR_EDGE_LENGTH`], the angle from
+    /// [`crate::validate::MIN_REPAIR_ANGLE_DEG`] to
+    /// [`crate::validate::MAX_REPAIR_ANGLE_DEG`].
+    pub fn check(&self) -> Result<(), Message> {
+        use crate::validate::{MAX_REPAIR_ANGLE_DEG, MAX_REPAIR_EDGE_LENGTH, MIN_REPAIR_ANGLE_DEG, MODEL_TOLERANCE};
+        let length = (MODEL_TOLERANCE..=MAX_REPAIR_EDGE_LENGTH).contains(&self.min_edge_length);
+        let angle = (MIN_REPAIR_ANGLE_DEG..=MAX_REPAIR_ANGLE_DEG).contains(&self.min_corner_angle_deg);
+        if !(length && angle) {
+            return Err(Message::new("model-error-repair-threshold-range")
+                .length("min_length", MODEL_TOLERANCE)
+                .length("max_length", MAX_REPAIR_EDGE_LENGTH)
+                .angle("min_angle", MIN_REPAIR_ANGLE_DEG.to_radians())
+                .angle("max_angle", MAX_REPAIR_ANGLE_DEG.to_radians()));
+        }
+        Ok(())
     }
 }
 

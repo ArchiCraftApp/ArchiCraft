@@ -32,8 +32,8 @@ use crate::relations::Relation;
 use crate::storey::{MAX_CUT_PLANE_HEIGHT, Storey, StoreyList};
 use crate::tolerance::near_zero;
 use crate::transfer::{SettingsSource, transfer_settings};
-use crate::transform::{Transform, TransformContext, TransformError};
-use crate::validate::{self, MAX_DECIMALS};
+use crate::transform::{Transform, TransformContext, TransformError, TransformNote};
+use crate::validate::{self, MAX_DECIMALS, Repair};
 
 /// What happens to the elements of a storey that is deleted (STR-004).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,17 +272,27 @@ impl Command {
     }
 
     /// Validates the command against `project` and returns the edits that
-    /// carry it out. Does not change the project.
+    /// carry it out. Does not change the project. See
+    /// [`Command::plan_with_notes`] for what the edits leave out.
     pub fn plan(&self, project: &Project) -> Result<Vec<Edit>, CommandError> {
+        self.plan_with_notes(project, &mut Vec::new())
+    }
+
+    /// [`Command::plan`] that also pushes to `notes` what the user is told
+    /// about the planned edits: the repairs validation made to outlines
+    /// (EDT-018, EDT-019) and what a transformation could not apply
+    /// (EDT-006). Notes are not edits: undo and redo neither revert nor
+    /// repeat them.
+    pub fn plan_with_notes(&self, project: &Project, notes: &mut Vec<CommandNote>) -> Result<Vec<Edit>, CommandError> {
         match self {
-            Command::AddElements(elements) => plan_add_elements(project, elements),
+            Command::AddElements(elements) => plan_add_elements(project, elements, notes),
             Command::DeleteElements(ids) => plan_delete_elements(project, ids),
-            Command::UpdateElements(elements) => plan_update_elements(project, elements),
+            Command::UpdateElements(elements) => plan_update_elements(project, elements, notes),
             Command::MoveElements { ids, delta } => {
                 if !delta.is_finite() {
                     return Err(invalid("model-error-invalid-distance"));
                 }
-                plan_transform_elements(project, ids, &Transform::plan_move(*delta))
+                plan_transform_elements(project, ids, &Transform::plan_move(*delta), notes)
             }
             Command::InsertStorey {
                 reference,
@@ -467,7 +477,7 @@ impl Command {
                     Err(not_found("model-error-relation-not-found"))
                 }
             }
-            Command::InjectSettings { source, targets } => plan_inject_settings(project, *source, targets),
+            Command::InjectSettings { source, targets } => plan_inject_settings(project, *source, targets, notes),
             Command::PickUpSettings { element, into } => plan_pick_up_settings(project, *element, *into),
             Command::SaveCamera {
                 view,
@@ -685,7 +695,11 @@ fn check_linked_heights(project: &Project, list: &StoreyList, element_edits: &[E
     )
 }
 
-fn plan_add_elements(project: &Project, elements: &[Element]) -> Result<Vec<Edit>, CommandError> {
+fn plan_add_elements(
+    project: &Project,
+    elements: &[Element],
+    notes: &mut Vec<CommandNote>,
+) -> Result<Vec<Edit>, CommandError> {
     if elements.is_empty() {
         return Err(CommandError::NoChange);
     }
@@ -698,7 +712,9 @@ fn plan_add_elements(project: &Project, elements: &[Element]) -> Result<Vec<Edit
         if element.group.is_some_and(|g| project.group(g).is_none()) {
             return Err(not_found("model-error-group-not-found"));
         }
-        let element = validate::validate_element(project, element).map_err(CommandError::Invalid)?;
+        let (element, repairs) =
+            validate::validate_element_repairing(project, element).map_err(CommandError::Invalid)?;
+        notes.extend(repairs.into_iter().map(CommandNote::Repair));
         counters.bump(element.tag());
         edits.push(Edit::InsertElement {
             index: project.elements.len() + i,
@@ -840,7 +856,11 @@ fn only_lock_or_snap_changed(old: &Element, new: &Element) -> bool {
     } == *old
 }
 
-fn plan_update_elements(project: &Project, elements: &[Element]) -> Result<Vec<Edit>, CommandError> {
+fn plan_update_elements(
+    project: &Project,
+    elements: &[Element],
+    notes: &mut Vec<CommandNote>,
+) -> Result<Vec<Edit>, CommandError> {
     let mut edits = Vec::with_capacity(elements.len());
     for element in elements {
         let old = find_element(project, element.id)?;
@@ -861,7 +881,9 @@ fn plan_update_elements(project: &Project, elements: &[Element]) -> Result<Vec<E
                 return Err(CommandError::Locked(reason));
             }
         }
-        let element = validate::validate_element(project, element).map_err(|e| element_invalid(element, e))?;
+        let (element, repairs) =
+            validate::validate_element_repairing(project, element).map_err(|e| element_invalid(element, e))?;
+        notes.extend(repairs.into_iter().map(CommandNote::Repair));
         edits.push(Edit::ReplaceElement(element));
     }
     if edits.is_empty() {
@@ -893,6 +915,7 @@ fn plan_inject_settings(
     project: &Project,
     source: SettingsSource,
     targets: &[ElementId],
+    notes: &mut Vec<CommandNote>,
 ) -> Result<Vec<Edit>, CommandError> {
     let source = settings_source(project, source)?;
     let mut seen = HashSet::new();
@@ -912,7 +935,7 @@ fn plan_inject_settings(
     if !accepted {
         return Err(invalid("model-error-transfer-unsupported"));
     }
-    plan_update_elements(project, &updated)
+    plan_update_elements(project, &updated, notes)
 }
 
 /// Plans [`Command::PickUpSettings`] as [`Command::SetToolDefaults`] on the
@@ -946,14 +969,19 @@ fn plan_transform_elements(
     project: &Project,
     ids: &[ElementId],
     transform: &Transform,
+    notes: &mut Vec<CommandNote>,
 ) -> Result<Vec<Edit>, CommandError> {
+    let mut transform_notes = Vec::new();
     let transformed = ids
         .iter()
         .map(|id| {
             let mut e = find_element(project, *id)?.clone();
             let ctx = TransformContext::new(e.storey, &project.storeys);
             e.kind = match e.kind.transform(transform, &ctx) {
-                Ok(transformed) => transformed.value,
+                Ok(transformed) => {
+                    transform_notes.extend(transformed.notes.into_iter().map(CommandNote::Transform));
+                    transformed.value
+                }
                 Err(TransformError::Invalid(message)) => return Err(CommandError::Invalid(message)),
                 Err(TransformError::Unsupported { reason, .. }) => {
                     return Err(CommandError::Invalid(
@@ -966,7 +994,8 @@ fn plan_transform_elements(
             Ok(e)
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
-    plan_update_elements(project, &transformed)
+    notes.append(&mut transform_notes);
+    plan_update_elements(project, &transformed, notes)
 }
 
 /// Keeps an element's absolute position while it moves to `target` storey
@@ -1277,7 +1306,8 @@ fn check_slot(project: &Project, kind: KindTag, slot: &DefaultsSlot) -> Result<(
 /// Checks the project settings of [`Command::SetSettings`]: among others
 /// the tessellation tolerances lie in their ranges
 /// ([`validate::valid_chord_deviation`], [`validate::valid_segment_angle`],
-/// IFX-034).
+/// IFX-034) and so do the repair thresholds
+/// ([`crate::project::RepairThresholds::check`], EDT-019).
 fn check_settings(settings: &ProjectSettings) -> Result<(), CommandError> {
     if !settings.cut_plane_height.is_finite() || settings.cut_plane_height.abs() > MAX_CUT_PLANE_HEIGHT {
         return Err(CommandError::Invalid(
@@ -1294,6 +1324,7 @@ fn check_settings(settings: &ProjectSettings) -> Result<(), CommandError> {
         ));
     }
     settings.plan_grid.check().map_err(CommandError::Invalid)?;
+    settings.repair.check().map_err(CommandError::Invalid)?;
     Ok(())
 }
 
@@ -1621,6 +1652,16 @@ fn apply_all(project: &mut Project, edits: Vec<Edit>) -> Result<Vec<Edit>, Comma
     Ok(inverses)
 }
 
+/// What the user is told about an executed command beyond its edits
+/// ([`Command::plan_with_notes`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommandNote {
+    /// A transformation could not apply something in full (EDT-006).
+    Transform(TransformNote),
+    /// Validation repaired an element's outline (EDT-018, EDT-019).
+    Repair(Repair),
+}
+
 /// One executed command with the edits needed to undo and redo it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transaction {
@@ -1629,6 +1670,10 @@ pub struct Transaction {
     forward: Vec<Edit>,
     /// Inverse edits, already in the order they must be applied.
     inverse: Vec<Edit>,
+    /// What planning told about the command. Notes are not edits, so they
+    /// are neither stored nor replayed.
+    #[serde(skip)]
+    notes: Vec<CommandNote>,
 }
 
 impl Transaction {
@@ -1641,6 +1686,11 @@ impl Transaction {
     /// The edits that undo the command, in the order undo applies them.
     pub fn inverse(&self) -> &[Edit] {
         &self.inverse
+    }
+
+    /// The notes of executing the command ([`Command::plan_with_notes`]).
+    pub fn notes(&self) -> &[CommandNote] {
+        &self.notes
     }
 }
 
@@ -1662,6 +1712,9 @@ pub struct History {
     limit: usize,
     next_serial: u64,
     journal: VecDeque<JournalEntry>,
+    /// Whether the last change was an execute, whose transaction's notes
+    /// [`History::last_notes`] returns.
+    executed_last: bool,
 }
 
 /// Default number of undo steps (Appendix D.1: at least 100).
@@ -1682,12 +1735,15 @@ impl History {
             limit: limit.max(1),
             next_serial: 1,
             journal: VecDeque::new(),
+            executed_last: false,
         }
     }
 
     /// Plans and applies a command. On error, the project is unchanged.
+    /// [`History::last_notes`] then returns what planning noted.
     pub fn execute(&mut self, project: &mut Project, command: Command) -> Result<(), CommandError> {
-        let forward = command.plan(project)?;
+        let mut notes = Vec::new();
+        let forward = command.plan_with_notes(project, &mut notes)?;
         let inverse = apply_all(project, forward.clone())?;
         self.push_journal(JournalEntry::Executed(command.label()));
         let transaction = Transaction {
@@ -1695,7 +1751,9 @@ impl History {
             command,
             forward,
             inverse,
+            notes,
         };
+        self.executed_last = true;
         self.next_serial += 1;
         self.undo.push_back(transaction);
         while self.undo.len() > self.limit {
@@ -1708,6 +1766,7 @@ impl History {
     /// Undoes the last command and returns its label.
     pub fn undo(&mut self, project: &mut Project) -> Option<Message> {
         let transaction = self.undo.pop_back()?;
+        self.executed_last = false;
         match apply_all(project, transaction.inverse.clone()) {
             Ok(_) => {
                 let label = transaction.command.label();
@@ -1728,6 +1787,7 @@ impl History {
     /// Redoes the last undone command and returns its label.
     pub fn redo(&mut self, project: &mut Project) -> Option<Message> {
         let transaction = self.redo.pop()?;
+        self.executed_last = false;
         match apply_all(project, transaction.forward.clone()) {
             Ok(_) => {
                 let label = transaction.command.label();
@@ -1739,6 +1799,16 @@ impl History {
                 self.redo.clear();
                 None
             }
+        }
+    }
+
+    /// The notes of the command executed last, such as the repairs of
+    /// outlines (EDT-018, EDT-019); empty after an undo or redo, which
+    /// neither repair nor transform anew.
+    pub fn last_notes(&self) -> &[CommandNote] {
+        match self.undo.back() {
+            Some(transaction) if self.executed_last => &transaction.notes,
+            _ => &[],
         }
     }
 

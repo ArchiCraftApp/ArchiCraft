@@ -52,11 +52,12 @@ use crate::ids::{MaterialId, ProfileId, StoreyId, TextStyleId};
 use crate::message::Message;
 use crate::outline::Outline;
 use crate::profile::ProfileUsage;
-use crate::project::DefaultsSlot;
+use crate::project::{DefaultsSlot, RepairThresholds};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
 use crate::transform::{Transform, TransformClass, TransformContext, TransformError, TransformSupport, Transformed};
+use crate::validate::Repair;
 
 mod member;
 mod vertical;
@@ -260,6 +261,19 @@ pub trait Kind: Sized {
     /// geometry, for example polygons cleaned and oriented (EDT-018). Errors
     /// are message keys (NFR-L10N-001).
     fn validate(&self, home: StoreyId, storeys: &StoreyList) -> Result<Self, Message>;
+
+    /// [`Kind::validate`] with the project's repair thresholds (EDT-018,
+    /// EDT-019): a kind whose outlines are repaired rather than rejected
+    /// repairs them against `thresholds` and returns the repairs, without
+    /// an element yet. The default validates and repairs nothing.
+    fn validate_repairing(
+        &self,
+        home: StoreyId,
+        storeys: &StoreyList,
+        _thresholds: &RepairThresholds,
+    ) -> Result<(Self, Vec<Repair>), Message> {
+        self.validate(home, storeys).map(|valid| (valid, Vec::new()))
+    }
 
     /// Checks what a placed element needs beyond its tool's defaults, such
     /// as a text's content (ANN-007): the defaults are a prototype without
@@ -630,6 +644,20 @@ macro_rules! kinds {
             pub fn validate(&self, home: StoreyId, storeys: &StoreyList) -> Result<ElementKind, Message> {
                 match self {
                     $($(#[$meta])* ElementKind::$Payload(k) => k.validate(home, storeys).map(ElementKind::$Payload),)+
+                }
+            }
+
+            /// See [`Kind::validate_repairing`].
+            pub fn validate_repairing(
+                &self,
+                home: StoreyId,
+                storeys: &StoreyList,
+                thresholds: &RepairThresholds,
+            ) -> Result<(ElementKind, Vec<Repair>), Message> {
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k
+                        .validate_repairing(home, storeys, thresholds)
+                        .map(|(valid, repairs)| (ElementKind::$Payload(valid), repairs)),)+
                 }
             }
 

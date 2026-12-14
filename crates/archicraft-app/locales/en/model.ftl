@@ -212,9 +212,12 @@ model-error-polygon-points = A polygon needs at least three distinct points.
 model-error-polygon-area = The polygon has no area.
 model-error-polygon-sliver = The polygon has a sliver corner sharper than { $min }.
 model-error-polygon-self-intersection = The polygon outline intersects itself.
+model-error-polygon-self-intersection-near = The polygon outline intersects itself near ({ $x }, { $y }).
+model-error-hole-self-intersection = Hole { $number_text } intersects itself near ({ $x }, { $y }).
 model-error-hole = Hole: { $reason }
 model-error-hole-outside = A hole must lie inside the outline without touching it.
 model-error-holes-overlap = Holes must not overlap each other.
+
 model-error-slab-points = A slab may have at most { $max_text } points in its outline and holes together.
 model-error-space-points = A space may have at most { $max_text } points in its boundary and holes together.
 model-error-thickness-range = Thickness must be between { $min } and { $max }.
@@ -246,6 +249,21 @@ model-error-top-below-base = The top of the element must be above its base.
 # storey; $view and $home are storey names.
 model-error-view-storey-missing = The storey of the element's view does not exist.
 model-error-view-not-home-storey = The element is in the plan view of { $view }, but 2D elements belong to the plan view of their own storey, { $home }.
+
+## Repairs of outlines (EDT-018, EDT-019), reported after an edit.
+
+model-repair-merged-vertices = { $count ->
+        [one] Merged { $count_text } vertex into the one before it.
+       *[other] Merged { $count_text } vertices into the ones before them.
+    }
+model-repair-short-edges = { $count ->
+        [one] Removed { $count_text } edge shorter than { $min }.
+       *[other] Removed { $count_text } edges shorter than { $min }.
+    }
+model-repair-slivers = { $count ->
+        [one] Removed { $count_text } sliver corner sharper than { $min }.
+       *[other] Removed { $count_text } sliver corners sharper than { $min }.
+    }
 
 ## Texts and text styles (ANN-007). $name is a text style name.
 
@@ -291,6 +309,7 @@ model-error-construction-grid-range = The construction grid spacings must be gre
 model-error-auxiliary-spacing = The auxiliary grid spacing must not be larger than the main spacing.
 model-error-grid-rotation = The grid rotation must be a finite number.
 model-error-grid-origin = The grid origin must be within { $max } of the project origin.
+model-error-repair-threshold-range = The shortest edge must be between { $min_length } and { $max_length }, the sharpest corner between { $min_angle } and { $max_angle }.
 model-error-element-locked = { $name } is locked.
 model-error-layer-locked = { $name } is on the locked layer “{ $layer }”.
 model-problem-home-storey-missing = { $name }: the home storey is missing.

@@ -9,7 +9,7 @@ use crate::fields::{self, FieldSpec, FieldType, FieldValue, Section};
 use crate::ids::{MaterialId, StoreyId};
 use crate::message::Message;
 use crate::outline::Outline;
-use crate::project::{DefaultsSlot, Project};
+use crate::project::{DefaultsSlot, Project, RepairThresholds};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
@@ -202,9 +202,21 @@ impl Kind for Slab {
         self.material = material;
     }
 
-    /// Normalises the outline and holes (EDT-018).
+    /// Normalises the outline and holes (EDT-018), repaired with the
+    /// default thresholds of Appendix D.1.
     fn validate(&self, _home: StoreyId, _storeys: &StoreyList) -> Result<Self, Message> {
         validate::validate_slab(self)
+    }
+
+    /// Repairs every ring of the outline with the project's thresholds
+    /// through [`validate::repair_outline`] (EDT-018, EDT-019).
+    fn validate_repairing(
+        &self,
+        _home: StoreyId,
+        _storeys: &StoreyList,
+        thresholds: &RepairThresholds,
+    ) -> Result<(Self, Vec<validate::Repair>), Message> {
+        validate::repair_slab(self, thresholds)
     }
 
     /// Transforms the outline and holes in plan, keeping the outline

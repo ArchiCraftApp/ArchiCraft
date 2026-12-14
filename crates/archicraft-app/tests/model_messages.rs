@@ -20,7 +20,7 @@ use archicraft_model::units::{
 };
 use archicraft_model::{
     AnchorPos, ElementKind, IfcClass, KindTag, Message, ParametricShape, Position, PredefinedType, ProfileDimension,
-    ReferenceLine, SlabReference, StructuralFunction,
+    ReferenceLine, RepairThresholds, SlabReference, StructuralFunction,
 };
 use catalogue_check::{assert_catalogue_matches, variables_of_pattern};
 use fluent_syntax::ast::Entry;
@@ -304,6 +304,26 @@ fn error_representatives() -> Vec<Message> {
         Message::new("model-error-wall-length").length("min", 0.0001),
         Message::new("model-error-storey-height-min").length("min", 0.01),
         Message::new("model-error-polygon-sliver").angle("min", 0.1_f64.to_radians()),
+        Message::new("model-error-polygon-self-intersection-near")
+            .length("x", 2.0)
+            .length("y", 1.5),
+        Message::new("model-error-hole-self-intersection")
+            .count("number", 2)
+            .length("x", 2.0)
+            .length("y", 1.5),
+        RepairThresholds {
+            min_edge_length: 0.0,
+            ..RepairThresholds::default()
+        }
+        .check()
+        .unwrap_err(),
+        Message::new("model-repair-merged-vertices").count("count", 1),
+        Message::new("model-repair-short-edges")
+            .count("count", 2)
+            .length("min", 0.0001),
+        Message::new("model-repair-slivers")
+            .count("count", 1)
+            .angle("min", 0.1_f64.to_radians()),
         Message::new("model-error-display-precision").count("max", 8),
         Message::new("model-error-linked-storey-range").count("max", 200),
         Message::new("model-error-slab-points").count("max", 1000),
@@ -506,6 +526,30 @@ fn model_errors_render_in_english_with_project_units() {
         .text("class", "IfcSlab");
     assert_eq!(render(&predefined), "Pad footing is not a predefined type of IfcSlab.");
     assert_eq!(render(&Message::new("model-error-no-change")), "Nothing to change.");
+    // EDT-018: a self-intersecting outline says where it crosses itself,
+    // in the project units.
+    let near = Message::new("model-error-polygon-self-intersection-near")
+        .length("x", 2.0)
+        .length("y", 1.5);
+    assert_eq!(
+        render(&near),
+        format!(
+            "The polygon outline intersects itself near ({}, {}).",
+            format_length(2.0, &units, &nf, true),
+            format_length(1.5, &units, &nf, true)
+        )
+    );
+    // EDT-019: repairs count what they removed.
+    let short = |count| {
+        render(
+            &Message::new("model-repair-short-edges")
+                .count("count", count)
+                .length("min", 0.0001),
+        )
+    };
+    let min_edge = format_length(0.0001, &units, &nf, true);
+    assert_eq!(short(1), format!("Removed 1 edge shorter than {min_edge}."));
+    assert_eq!(short(3), format!("Removed 3 edges shorter than {min_edge}."));
     // NFR-REL-005: a refused storey edit names the first element too low
     // and counts the others.
     let min = format_length(0.001, &units, &nf, true);

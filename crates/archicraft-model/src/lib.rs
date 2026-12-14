@@ -55,7 +55,7 @@ pub use layer::Layer;
 pub use material::{CutFill, FillPattern, Material, MaterialCategory, Rgb};
 pub use message::{Arg, Message};
 pub use profile::{ParametricShape, Profile, ProfileDimension, ProfileRegion, ProfileShape, ProfileUsage};
-pub use project::{IntegrityProblem, LockCause, PlanGrid, Project, ProjectInfo, ProjectSettings};
+pub use project::{IntegrityProblem, LockCause, PlanGrid, Project, ProjectInfo, ProjectSettings, RepairThresholds};
 pub use relations::{Relation, RelationStore, StoreyRole};
 pub use selection::{EditMode, PartRef, SelItem, Selection};
 pub use storey::{Storey, StoreyList};

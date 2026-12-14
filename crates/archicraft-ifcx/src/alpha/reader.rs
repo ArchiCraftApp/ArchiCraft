@@ -788,6 +788,9 @@ fn read_settings(map: &Object, report: &mut Report<'_>) -> ProjectSettings {
             ),
         },
         plan_grid: read_plan_grid(map, report),
+        // The repair thresholds are not written to files yet: a file
+        // carries the Appendix D.1 values (EDT-019).
+        repair: defaults.repair,
     }
 }
 
