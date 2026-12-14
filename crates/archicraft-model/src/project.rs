@@ -476,19 +476,31 @@ impl Project {
         !element.snap_excluded && self.layer(element.layer).is_none_or(|l| l.visible && !l.snap_excluded)
     }
 
-    /// Why an element cannot be edited, if it cannot (ELM-013, LAY-001), as
-    /// a message key (NFR-L10N-001).
-    pub fn edit_lock_reason(&self, element: &Element) -> Option<Message> {
-        if element.locked {
-            return Some(Message::new("model-error-element-locked").text("name", &element.name));
+    /// What locks an element against edits, if anything (ELM-013, LAY-001):
+    /// the element itself, its layer, or both.
+    pub fn lock_cause(&self, element: &Element) -> Option<LockCause> {
+        let layer = self.layer(element.layer).filter(|l| l.locked).map(|l| l.name.clone());
+        match (element.locked, layer) {
+            (true, Some(layer)) => Some(LockCause::Both { layer }),
+            (true, None) => Some(LockCause::Element),
+            (false, Some(name)) => Some(LockCause::Layer { name }),
+            (false, None) => None,
         }
-        match self.layer(element.layer) {
-            Some(layer) if layer.locked => Some(
+    }
+
+    /// Why an element cannot be edited, if it cannot (ELM-013, LAY-001), as
+    /// a message key (NFR-L10N-001). The element's own lock is named first:
+    /// it is the one the user can lift on the element.
+    pub fn edit_lock_reason(&self, element: &Element) -> Option<Message> {
+        match self.lock_cause(element)? {
+            LockCause::Element | LockCause::Both { .. } => {
+                Some(Message::new("model-error-element-locked").text("name", &element.name))
+            }
+            LockCause::Layer { name } => Some(
                 Message::new("model-error-layer-locked")
                     .text("name", &element.name)
-                    .text("layer", &layer.name),
+                    .text("layer", &name),
             ),
-            _ => None,
         }
     }
 
@@ -628,6 +640,20 @@ impl Project {
     }
 }
 
+/// What locks an element against edits, from [`Project::lock_cause`]
+/// (ELM-013): the hover and the properties strip say whether the element or
+/// its layer causes the lock, and `Both` tells that unlocking the element
+/// alone would not make it editable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LockCause {
+    /// The element is locked; its layer is not.
+    Element,
+    /// The element's layer, named here, is locked; the element is not.
+    Layer { name: String },
+    /// The element is locked and so is its layer, named here.
+    Both { layer: String },
+}
+
 /// A dangling reference found by [`Project::integrity_problems`]
 /// (NFR-REL-004): the element to select, if one exists, the relation when a
 /// relation's end is missing, and the message to show (UI-012).
@@ -636,4 +662,35 @@ pub struct IntegrityProblem {
     pub element: Option<ElementId>,
     pub relation: Option<RelationId>,
     pub message: Message,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template::default_metric_project;
+
+    /// ELM-013: the lock cause tells whether the element, its layer or both
+    /// lock it, and is none for an editable element.
+    #[test]
+    fn lock_cause_names_the_element_the_layer_or_both() {
+        let mut p = default_metric_project();
+        let mut w = p.new_wall(p.storeys.ground(), DVec2::ZERO, DVec2::new(5.0, 0.0), 0);
+        let at = p.layers.iter().position(|l| l.id == w.layer).unwrap();
+        let layer_name = p.layers[at].name.clone();
+        assert_eq!(p.lock_cause(&w), None);
+
+        w.locked = true;
+        assert_eq!(p.lock_cause(&w), Some(LockCause::Element));
+
+        p.layers[at].locked = true;
+        assert_eq!(
+            p.lock_cause(&w),
+            Some(LockCause::Both {
+                layer: layer_name.clone()
+            })
+        );
+
+        w.locked = false;
+        assert_eq!(p.lock_cause(&w), Some(LockCause::Layer { name: layer_name }));
+    }
 }
