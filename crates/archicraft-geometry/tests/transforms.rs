@@ -174,10 +174,9 @@ fn transformed_bodies_equal_transformed_meshes_for_every_kind() {
     assert_eq!(KINDS.len(), KindTag::ALL.len());
     let mut compared = 0;
     for (&descriptor, &kind) in KINDS.iter().zip(KindTag::ALL) {
-        assert!(
-            std::ptr::eq(descriptor, kind.descriptor()),
-            "the registry is in tag order"
-        );
+        // By the stable code, not by address: each reference to an
+        // associated const may be a constant of its own.
+        assert_eq!(descriptor.code, kind.descriptor().code, "the registry is in tag order");
         for element in samples(&p, kind) {
             assert_eq!(element.kind.tag(), kind);
             let before = evaluate(&p, &element);
