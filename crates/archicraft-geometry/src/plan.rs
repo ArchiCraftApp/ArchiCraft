@@ -21,10 +21,15 @@ use std::sync::OnceLock;
 
 use archicraft_model::units::{NumberFormat, UnitSettings, format_area};
 use archicraft_model::{Element, ElementId, MODEL_TOLERANCE, MaterialId, PartRef, Project, Space, StoreyId};
-use geo::{BoundingRect, Centroid, InteriorPoint, LineString, MultiPolygon, Polygon};
+use geo::coordinate_position::{CoordPos, CoordinatePosition};
+use geo::line_intersection::{LineIntersection, line_intersection};
+use geo::{
+    BoundingRect, Centroid, Coord, InteriorPoint, Intersects, Line as GeoLine, LineString, MultiPolygon, Polygon,
+};
 use glam::DVec2;
 use rstar::RTree;
 use rstar::primitives::{GeomWithData, Line, Rectangle};
+use serde::{Deserialize, Serialize};
 
 use crate::evaluate::ModelGeometry;
 use crate::slice::{loops_to_polygons, slice_loops};
@@ -141,10 +146,11 @@ impl PlanStamp {
         points_bounds(self.boundary.iter().flatten())
     }
 
-    /// Area selection (SEL-003) by the boundary, as [`PlanElement::in_rect`]
-    /// by an element's lines.
-    pub fn in_rect(&self, min: DVec2, max: DVec2, fully_inside: bool) -> bool {
-        segments_in_rect(&self.segments(), self.bounds(), min, max, fully_inside)
+    /// Whether the area selection `area` catches the space (SEL-003): by its
+    /// boundary, as a click picks it (SEL-001), so that a shape inside the
+    /// room catches the room's contents but not the room.
+    pub fn in_shape(&self, area: &SelectionArea) -> bool {
+        area.catches(&self.segments(), &[])
     }
 }
 
@@ -526,31 +532,185 @@ fn points_bounds<'a>(points: impl IntoIterator<Item = &'a DVec2>) -> Option<(DVe
     })
 }
 
-/// Area selection (SEL-003) of lines `segments` with the bounds `bounds`:
-/// all inside the rectangle, or, unless `fully_inside`, one of them inside
-/// it or crossing its edges.
-fn segments_in_rect(
-    segments: &[[DVec2; 2]],
-    bounds: Option<(DVec2, DVec2)>,
-    min: DVec2,
-    max: DVec2,
-    fully_inside: bool,
-) -> bool {
-    let Some((lo, hi)) = bounds else {
-        return false;
-    };
-    if fully_inside {
-        return lo.x >= min.x && lo.y >= min.y && hi.x <= max.x && hi.y <= max.y;
+/// The shape of an area selection (SEL-003), in plan coordinates, or in
+/// screen points for what a view lays out on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SelectionShape {
+    /// An axis-aligned rectangle by two opposite corners.
+    Rect(DVec2, DVec2),
+    /// A rectangle at any angle by its corners in order: the ends of its base
+    /// edge, then the far corners ([`SelectionShape::rotated_rect`]).
+    RotatedRect([DVec2; 4]),
+    /// A polygon by its corners in order, without repeating the first. A
+    /// polygon whose edges cross is taken by the even-odd rule.
+    Polygon(Vec<DVec2>),
+}
+
+impl SelectionShape {
+    /// The rotated rectangle on the base edge from `a` to `b` that reaches
+    /// to the side of `c`, as far as `c` lies from the base edge's line: its
+    /// width is the signed distance of `c` from that line along the edge's
+    /// normal `n`, its corners `a`, `b`, `b + n w` and `a + n w`.
+    pub fn rotated_rect(a: DVec2, b: DVec2, c: DVec2) -> Self {
+        let n = (b - a).perp().normalize_or_zero();
+        let w = n * (c - a).dot(n);
+        Self::RotatedRect([a, b, b + w, a + w])
     }
-    if hi.x < min.x || hi.y < min.y || lo.x > max.x || lo.y > max.y {
-        return false;
+
+    /// The corners in order, the first not repeated.
+    pub fn corners(&self) -> Vec<DVec2> {
+        match self {
+            Self::Rect(p, q) => {
+                let (lo, hi) = (p.min(*q), p.max(*q));
+                vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]
+            }
+            Self::RotatedRect(corners) => corners.to_vec(),
+            Self::Polygon(corners) => corners.clone(),
+        }
     }
-    let inside = |p: DVec2| p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y;
-    let corners = [min, DVec2::new(max.x, min.y), max, DVec2::new(min.x, max.y)];
-    segments.iter().flatten().any(|p| inside(*p))
-        || segments
+}
+
+/// What an area selection takes (SEL-003): only what lies fully inside its
+/// shape, also what lies partially inside it, or, by the direction of its
+/// first drag edge, fully inside from left to right and partially inside
+/// from right to left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Containment {
+    FullyInside,
+    PartiallyInside,
+    #[default]
+    ByDirection,
+}
+
+impl Containment {
+    /// Whether a selection in this mode takes only what lies fully inside,
+    /// when its first drag edge runs from left to right on screen
+    /// (`left_to_right`) or not.
+    pub fn fully(self, left_to_right: bool) -> bool {
+        match self {
+            Self::FullyInside => true,
+            Self::PartiallyInside => false,
+            Self::ByDirection => left_to_right,
+        }
+    }
+}
+
+/// An area selection made ready to test what it catches (SEL-003): its
+/// shape as a polygon with its bounds, and whether it takes only what lies
+/// fully inside it. The shape's boundary counts as inside. An axis-aligned
+/// rectangle decides by bounds alone what bounds decide.
+#[derive(Clone, Debug)]
+pub struct SelectionArea {
+    polygon: Polygon<f64>,
+    lo: DVec2,
+    hi: DVec2,
+    rect: bool,
+    fully: bool,
+}
+
+fn coord(p: DVec2) -> Coord<f64> {
+    Coord { x: p.x, y: p.y }
+}
+
+impl SelectionArea {
+    /// The area of `shape`, taking only what lies fully inside it with
+    /// `fully`, else also what lies partially inside it.
+    pub fn new(shape: &SelectionShape, fully: bool) -> Self {
+        let corners = shape.corners();
+        let (lo, hi) = points_bounds(&corners).unwrap_or((DVec2::INFINITY, DVec2::NEG_INFINITY));
+        Self {
+            polygon: Polygon::new(
+                LineString::from(corners.iter().map(|p| coord(*p)).collect::<Vec<_>>()),
+                Vec::new(),
+            ),
+            lo,
+            hi,
+            rect: matches!(shape, SelectionShape::Rect(..)),
+            fully,
+        }
+    }
+
+    /// Whether the area takes only what lies fully inside it.
+    pub fn fully(&self) -> bool {
+        self.fully
+    }
+
+    /// Whether the point `p` lies inside the shape or on its boundary.
+    pub fn contains(&self, p: DVec2) -> bool {
+        self.polygon.coordinate_position(&coord(p)) != CoordPos::Outside
+    }
+
+    /// Whether the area catches something drawn as the lines `segments` that
+    /// covers the regions `regions`: fully inside, when every line and region
+    /// lies inside the shape; partially inside, when a line meets the shape
+    /// or a region overlaps it, the shape within a region included. Nothing
+    /// drawn is never caught.
+    pub fn catches(&self, segments: &[[DVec2; 2]], regions: &[&Polygon<f64>]) -> bool {
+        let outlines = regions.iter().flat_map(|region| region.exterior().0.iter());
+        let points = segments
             .iter()
-            .any(|[a, b]| (0..4).any(|i| segments_intersect(*a, *b, corners[i], corners[(i + 1) % 4])))
+            .flatten()
+            .copied()
+            .chain(outlines.map(|c| DVec2::new(c.x, c.y)));
+        let Some((lo, hi)) = points.fold(None, |bounds, p| match bounds {
+            None => Some((p, p)),
+            Some((lo, hi)) => Some((p.min(lo), p.max(hi))),
+        }) else {
+            return false;
+        };
+        if self.fully {
+            if lo.cmplt(self.lo).any() || hi.cmpgt(self.hi).any() {
+                return false;
+            }
+            // Within an axis-aligned rectangle's bounds is inside it.
+            self.rect
+                || (segments.iter().all(|s| self.covers(*s))
+                    && regions.iter().all(|region| {
+                        region
+                            .exterior()
+                            .lines()
+                            .all(|l| self.covers([l.start, l.end].map(|c| DVec2::new(c.x, c.y))))
+                    }))
+        } else {
+            if hi.cmplt(self.lo).any() || lo.cmpgt(self.hi).any() {
+                return false;
+            }
+            segments
+                .iter()
+                .any(|[a, b]| self.polygon.intersects(&GeoLine::new(coord(*a), coord(*b))))
+                || regions.iter().any(|region| self.polygon.intersects(*region))
+        }
+    }
+
+    /// Whether the segment from `a` to `b` lies inside the shape: neither
+    /// end lies outside it, nor any piece of it between the points where it
+    /// meets the shape's boundary, so that a segment across a concave
+    /// shape's notch is not inside although its ends are.
+    fn covers(&self, [a, b]: [DVec2; 2]) -> bool {
+        if !(self.contains(a) && self.contains(b)) {
+            return false;
+        }
+        let d = b - a;
+        let length_2 = d.length_squared();
+        if length_2 == 0.0 {
+            return true;
+        }
+        let at = |c: Coord<f64>| ((DVec2::new(c.x, c.y) - a).dot(d) / length_2).clamp(0.0, 1.0);
+        let line = GeoLine::new(coord(a), coord(b));
+        let mut cuts = vec![0.0, 1.0];
+        for edge in self.polygon.exterior().lines() {
+            match line_intersection(line, edge) {
+                Some(LineIntersection::SinglePoint { intersection, .. }) => cuts.push(at(intersection)),
+                Some(LineIntersection::Collinear { intersection }) => {
+                    cuts.extend([at(intersection.start), at(intersection.end)]);
+                }
+                None => {}
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.windows(2)
+            .all(|t| t[1] - t[0] <= f64::EPSILON || self.contains(a + d * ((t[0] + t[1]) / 2.0)))
+    }
 }
 
 impl PlanElement {
@@ -613,10 +773,15 @@ impl PlanElement {
         points_bounds(self.segments().iter().flatten())
     }
 
-    /// Area selection (SEL-003): fully inside the rectangle, or touching it.
-    pub fn in_rect(&self, min: DVec2, max: DVec2, fully_inside: bool) -> bool {
-        segments_in_rect(&self.segments(), self.bounds(), min, max, fully_inside)
-            || (!fully_inside && self.cut.iter().any(|poly| point_in_polygon((min + max) / 2.0, poly)))
+    /// Whether the area selection `area` catches the element (SEL-003): by
+    /// its lines and its body, its cut regions and its
+    /// [`footprint`](Self::footprint). Fully inside, every line and the
+    /// footprint lie inside the shape; partially inside, a line meets the
+    /// shape, or the body overlaps it, so that a shape within a slab's
+    /// footprint catches the slab as a click there picks it (SEL-002).
+    pub fn in_shape(&self, area: &SelectionArea) -> bool {
+        let regions: Vec<&Polygon<f64>> = self.cut.iter().chain(&self.footprint.0).collect();
+        area.catches(&self.segments(), &regions)
     }
 }
 
@@ -733,19 +898,12 @@ impl PlanDrawing {
             .collect()
     }
 
-    /// The elements an area selection catches (SEL-003): by their lines, and
-    /// spaces by their boundary.
-    pub fn in_rect(&self, min: DVec2, max: DVec2, fully_inside: bool) -> Vec<ElementId> {
-        let elements = self
-            .elements
-            .iter()
-            .filter(|e| e.in_rect(min, max, fully_inside))
-            .map(|e| e.id);
-        let spaces = self
-            .stamps
-            .iter()
-            .filter(|s| s.in_rect(min, max, fully_inside))
-            .map(|s| s.element);
+    /// The elements the area selection `area` catches (SEL-003), in plan
+    /// order: by their lines and bodies ([`PlanElement::in_shape`]), and
+    /// spaces by their boundary ([`PlanStamp::in_shape`]).
+    pub fn in_shape(&self, area: &SelectionArea) -> Vec<ElementId> {
+        let elements = self.elements.iter().filter(|e| e.in_shape(area)).map(|e| e.id);
+        let spaces = self.stamps.iter().filter(|s| s.in_shape(area)).map(|s| s.element);
         elements.chain(spaces).collect()
     }
 

@@ -1300,9 +1300,12 @@ fn view_bar_3d_controls_run_their_commands() {
         panic!("no 3D view");
     };
     let camera = |harness: &mut Harness<'static, ArchiCraftApp>| harness.state_mut().workspace().views_3d[&view].camera;
-    // The status bar shows the 3D controls from the frame after the switch.
+    // The status bar shows the 3D controls from the frame after the switch;
+    // the display-mode choice shows the view's mode.
     harness.run_steps(2);
-    harness.get(By::new().role(Role::ComboBox)).click();
+    harness
+        .get(By::new().role(Role::ComboBox).value("Shaded with edges"))
+        .click();
     harness.run_steps(2);
     harness.get_by_label("Wireframe").click();
     harness.run_steps(2);

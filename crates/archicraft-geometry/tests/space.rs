@@ -207,6 +207,7 @@ fn the_stamp_reads_name_number_and_area_without_empty_lines() {
 /// boundary stays out of contour detection (INP-018).
 #[test]
 fn a_space_picks_by_its_boundary_and_stays_out_of_contour_detection() {
+    use archicraft_geometry::plan::{SelectionArea, SelectionShape};
     use archicraft_geometry::{ContourOptions, PlanSegmentSource};
 
     let mut p = default_metric_project();
@@ -225,7 +226,8 @@ fn a_space_picks_by_its_boundary_and_stays_out_of_contour_detection() {
     assert_eq!(on_wall, [wall_id, space], "the wall first");
 
     let caught = |min: (f64, f64), max: (f64, f64), fully| {
-        let ids = plan.in_rect(DVec2::new(min.0, min.1), DVec2::new(max.0, max.1), fully);
+        let shape = SelectionShape::Rect(DVec2::new(min.0, min.1), DVec2::new(max.0, max.1));
+        let ids = plan.in_shape(&SelectionArea::new(&shape, fully));
         ids.contains(&space)
     };
     assert!(caught((-1.0, -1.0), (7.0, 5.0), true));

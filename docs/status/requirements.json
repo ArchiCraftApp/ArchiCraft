@@ -1297,7 +1297,7 @@
       "status": "partial",
       "remaining_effort": "M",
       "evidence": "",
-      "gap": "Only the axis-aligned rectangle with the direction-dependent mode. Missing: rotated rectangle and polygon shapes, explicit 'fully inside' and 'partially inside' modes as selectable options, and area selection in 3D views.",
+      "gap": "Plan views have all three shapes in all three modes: SelectionShape, Containment and PlanDrawing::in_shape (crates/archicraft-geometry/src/plan.rs, tests/area.rs), the Select tool's Shape and Mode options kept in the preferences and the plan's drag, click and key input (crates/archicraft-app/src/views/area.rs, views/plan.rs, tests/area_selection.rs). Missing: area selection in 3D views (archicraft-r3rc.1).",
       "depends_on": []
     },
     {

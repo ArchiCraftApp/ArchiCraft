@@ -64,6 +64,20 @@ tool-division-scope-nodes = Between nodes
 tool-division-scope-intersections = Between intersections
 tool-division-scope-element = Whole element
 
+## The area selection of the Select tool in plan views (SEL-003): the shape
+## it draws and what it takes.
+
+tool-area-shape = Shape
+tool-area-shape-hint = The shape an area selection draws in plan views
+tool-area-shape-rectangle = Rectangle
+tool-area-shape-rotated = Rotated rectangle
+tool-area-shape-polygon = Polygon
+tool-area-mode = Mode
+tool-area-mode-hint = What an area selection takes: what lies fully inside it, also what lies partially inside it, or by the direction of the first drag edge, fully from left to right and partially from right to left
+tool-area-mode-fully = Fully inside
+tool-area-mode-partially = Partially inside
+tool-area-mode-direction = By direction
+
 ## Contour detection of the wall and slab tools (INP-018): the prompts of its
 ## pick step as prompt-contour-*, its key hints and the hint of the held key
 ## on the tools' first point as prompt-contour-key-*.

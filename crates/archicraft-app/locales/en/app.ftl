@@ -218,6 +218,14 @@ view-transfer-preview-locked = Locked: nothing would change
 ## problem count and the cursor in a plan
 
 status-prompt-select = Click an element to select it, Shift-click to add or remove, drag a rectangle to select several · Tab cycles overlapping elements
+# The Select tool's prompt with the rotated rectangle or the polygon as its
+# area selection shape (SEL-003).
+status-prompt-select-rotated = Click an element to select it, Shift-click to add or remove, drag the base edge of a rotated rectangle to select several · Tab cycles overlapping elements
+status-prompt-select-polygon = Click an element to select it, Shift-click to add or remove, click on empty space or drag a first edge to start a polygon that selects several · Tab cycles overlapping elements
+# While a rotated rectangle waits for its width or a polygon for its corners
+# (SEL-003).
+status-prompt-area-width = Rotated rectangle: click to set its width and select · Shift adds to the selection · Esc cancels
+status-prompt-area-polygon = Polygon: click the next corner, Enter or double-click closes it and selects · Shift adds to the selection · Esc cancels
 # While Pick up parameters or Inject parameters is latched (ELM-003).
 status-prompt-pick-up = Pick up: click an element to make its settings the tool's defaults · Esc ends
 status-prompt-inject = Inject: click an element to give it the tool's settings · Esc ends

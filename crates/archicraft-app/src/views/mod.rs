@@ -1,6 +1,7 @@
 //! Plan and 3D views.
 
 pub mod annotation_draw;
+pub mod area;
 pub mod camera;
 pub mod filter;
 pub mod plan;
