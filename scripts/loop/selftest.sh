@@ -144,8 +144,15 @@ case "$1 $2" in
 esac
 exit 0
 EOF
-# Stub: every cargo step passes, so gate.sh runs in seconds when the Stop hook starts it.
-printf '#!/bin/sh\nexit 0\n' >"$work/bin/cargo"
+cat >"$work/bin/cargo" <<'EOF'
+#!/bin/sh
+# Stub: every cargo step passes, so gate.sh runs in seconds when the Stop hook starts it. Each call
+# goes to FAKE_CARGO_LOG when it is set; a call waits while the file FAKE_CARGO_HOLD exists (a gate
+# that is still running), and fails when FAKE_CARGO_FAIL is set.
+[ -z "${FAKE_CARGO_LOG:-}" ] || echo "$*" >>"$FAKE_CARGO_LOG"
+while [ -n "${FAKE_CARGO_HOLD:-}" ] && [ -e "$FAKE_CARGO_HOLD" ]; do sleep 0.1; done
+[ -z "${FAKE_CARGO_FAIL:-}" ]
+EOF
 chmod +x "$work/bin/bd" "$work/bin/gh" "$work/bin/cargo"
 export PATH="$work/bin:$PATH"
 cd "$repo" || exit 2
@@ -902,6 +909,87 @@ out="$(FAKE_BD_NOTES='SRS: DEM-001, AS-03. More notes.' gate "")" && got=pass ||
 expect "gate on a bead that changes the row its SRS line names" pass "$got"
 reset_state
 
+# --- gate: one gate at a time in a worktree -----------------------------------------------------
+# A gate a session left running in the background and the Stop hook's own gate built the same
+# target/ and cloned conformance/.ifc5 at once: linker errors and clone races (archicraft-sre3.6.2,
+# archicraft-y1v0h, archicraft-7cbh.1). gate.sh holds a lock for its whole run (archicraft-zkg06).
+reset_state
+echo 'pub fn demo() { let _l = 6; }' >crates/demo/src/lib.rs
+export FAKE_CARGO_LOG="$work/cargo.log" FAKE_CARGO_HOLD="$work/cargo.hold"
+lock="$(loop_gate_lock)"
+lock_left() { [ -e "$lock" ] || [ -L "$lock" ] && echo yes || echo no; }
+cargo_calls() { wc -l <"$FAKE_CARGO_LOG" | tr -d ' '; }
+gate_bg() { # gate_bg: starts gate.sh in the background, in its own process group with SIGINT not
+    # ignored, as a terminal or a task runner starts it (a background job of this script would
+    # inherit an ignored SIGINT, which bash cannot trap), and returns once it waits in its first
+    # cargo step
+    : >"$FAKE_CARGO_LOG"
+    touch "$FAKE_CARGO_HOLD"
+    perl -e '$SIG{INT} = "DEFAULT"; setpgrp(0, 0); exec @ARGV or die' bash scripts/loop/gate.sh >"$work/gate-bg.out" 2>&1 &
+    gate_pid=$!
+    for _ in $(seq 100); do [ -s "$FAKE_CARGO_LOG" ] && break; sleep 0.1; done
+}
+gate_bg
+expect "a running gate holds the worktree's lock" "$gate_pid" "$(loop_gate_holder)"
+# The second gate does not wait in cargo, so a missing lock fails these checks instead of hanging
+# the self-test.
+started=$SECONDS
+out="$(FAKE_CARGO_HOLD='' bash scripts/loop/gate.sh 2>&1)"
+code=$?
+expect "a second gate in the worktree exits at once" "$LOOP_GATE_BUSY yes" \
+    "$code $([ $((SECONDS - started)) -lt 5 ] && echo yes || echo no)"
+expect "a second gate names the running one" 1 "$(grep -c "^GATE BUSY: .*(PID $gate_pid)" <<<"$out")"
+expect "a second gate runs no step and leaves the running gate's log alone" "0 1 yes" \
+    "$(grep -c '^== ' <<<"$out") $(cargo_calls) $([ -f "$(loop_dir)/gate-fmt.log" ] && echo yes || echo no)"
+# The Stop hook does not even start gate.sh: a stand-in that records its runs takes its place for
+# the hook (the running gate reads on from the file it opened).
+mv scripts/loop/gate.sh "$work/gate.sh"
+printf '#!/bin/sh\necho ran >>"%s"\n' "$work/gate-runs" >scripts/loop/gate.sh
+chmod +x scripts/loop/gate.sh
+out="$(hook stop-gate "$stop_input")"
+mv "$work/gate.sh" scripts/loop/gate.sh
+check "stop while a gate runs in the worktree" block "$out"
+expect "stop while a gate runs asks to wait for it" 1 \
+    "$(jq -r .reason <<<"$out" | grep -c "scripts/loop/gate.sh is running in this worktree (PID $gate_pid)")"
+expect "stop while a gate runs starts no gate" "no 1" "$([ -e "$work/gate-runs" ] && echo yes || echo no) $(cargo_calls)"
+expect "stop while a gate runs counts as a block" 1 "$(cut -d' ' -f2 "$(loop_dir)/stop-blocks")"
+rm -f "$FAKE_CARGO_HOLD"
+wait "$gate_pid"
+code=$?
+expect "the running gate passes when it ends" "0 1" "$code $(grep -c '^GATE PASS' "$work/gate-bg.out")"
+expect "a gate releases its lock when it ends" no "$(lock_left)"
+expect "a single gate run records its result" yes "$(loop_stamp_valid gate.ok && echo yes || echo no)"
+out="$(hook stop-gate "$stop_input")"
+expect "stop after the running gate ended uses its result" 1 "$(jq -r .reason <<<"$out" | grep -c 'passed the gate; the review is missing')"
+# A gate killed with SIGKILL leaves its lock behind; the next gate takes it over, also when the
+# dead gate's PID belongs to another program by now (here this script).
+sh -c 'exit 0' &
+dead=$!
+wait "$dead"
+for holder in "dead:$dead" "no gate:$$"; do
+    rm -f "$(loop_dir)/gate.ok"
+    ln -s "${holder#*:}" "$lock"
+    out="$(bash scripts/loop/gate.sh 2>&1)"
+    code=$?
+    expect "a gate takes over a lock whose PID is ${holder%%:*}, runs and releases it" "0 1 no" \
+        "$code $(grep -c '^GATE PASS' <<<"$out") $(lock_left)"
+done
+out="$(FAKE_CARGO_FAIL=1 bash scripts/loop/gate.sh 2>&1)"
+code=$?
+expect "a gate releases its lock after a failed step" "1 1 no" "$code $(grep -c '^GATE FAIL: ' <<<"$out") $(lock_left)"
+for sig in INT TERM; do
+    gate_bg
+    kill -s "$sig" -- -"$gate_pid" # the whole group, as Ctrl-C or a stopped task does
+    for _ in $(seq 100); do [ "$(lock_left)" = no ] && break; sleep 0.1; done
+    rm -f "$FAKE_CARGO_HOLD" # a gate the signal did not end goes on and passes
+    wait "$gate_pid"
+    code=$?
+    expect "a gate stopped by SIG$sig exits with its status and releases its lock" "$((128 + $(kill -l "$sig"))) no" \
+        "$code $(lock_left)"
+done
+unset FAKE_CARGO_LOG FAKE_CARGO_HOLD
+reset_state
+
 # --- batch: beads that share a crate or a requirement row wait for a later batch ----------------
 # Beads of one crate ran at once and conflicted (vwt.3 and u4vm.2.3 on 2026-11-10), and so did
 # beads that change one status row (archicraft-i2yfz). A bead in progress blocks until its PR
@@ -1208,6 +1296,14 @@ expect "land.sh says the PR joins the merge queue on green CI" 1 \
 out="$(FAKE_GH_PRS="{\"$pr\": {\"state\": \"OPEN\", \"mergeQueueEntry\": {\"position\": 1}}}" land "")"
 expect "land.sh says a PR whose CI passed is in the merge queue" 1 \
     "$(grep -c '^Merge: auto-merge (squash): in the merge queue\.$' <<<"$out")"
+# The stamp of a single gate run, which holds the worktree's lock (archicraft-zkg06), satisfies
+# land.sh as the stamp of a gate without one did.
+commit_on bead/archicraft-fe02-gated crates/demo/src/lib.rs
+bash scripts/loop/gate.sh >/dev/null 2>&1
+stamp review.ok
+: >"$FAKE_GH_LOG"
+bash scripts/loop/land.sh >/dev/null 2>&1
+expect "land.sh lands the tree of a single gate run" "pr merge $pr --auto --squash" "$(merge_calls)"
 commit_on bead/archicraft-lp01-loop scripts/loop/gate.sh .claude/skills/bead/SKILL.md .claude/settings.local.json
 out="$(land loop)"
 expect "land.sh turns on auto-merge for a loop bead" "pr merge $pr --auto --squash" "$(merge_calls)"

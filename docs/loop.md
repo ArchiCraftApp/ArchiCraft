@@ -17,7 +17,7 @@ The procedure an agent follows is the `/bead` skill (`.claude/skills/bead/SKILL.
 | 2 Slice | Split into child beads above 480 minutes, above 800 non-test source lines (a top-level `#[cfg(test)] mod tests` does not count), or with separable criteria, except a bead labelled `tidy-batch`, which bundles small follow-ups on purpose and is split only by the first two rules | `bd create --parent` |
 | 3 Tests first | Every acceptance criterion becomes a failing test | |
 | 4 Implement | CLAUDE.md conventions; rustfmt runs after every edit | |
-| 5 Gate | fmt, clippy, tests, layering, golden files, diff budget, `.beads/`, loop guardrails only under label `loop`, implementation status (`scripts/status.py` check and merge-check with the bead's `SRS:` line), conformance, licences | `scripts/loop/gate.sh` |
+| 5 Gate | fmt, clippy, tests, layering, golden files, diff budget, `.beads/`, loop guardrails only under label `loop`, implementation status (`scripts/status.py` check and merge-check with the bead's `SRS:` line), conformance, licences; one gate at a time per worktree (the gate lock, below) | `scripts/loop/gate.sh` |
 | 6 Review | Fresh-context `bead-reviewer` agent; its verdict becomes the review stamp | `.claude/agents/bead-reviewer.md` |
 | 7 Land | Commit `<id>: <summary>`, push, PR, squash auto-merge: on green CI the PR joins the merge queue, which merges it once CI passes on `main` with the PRs ahead of it (a PR that changes `.github/workflows/` or `.claude/settings.json` waits for the user) | `scripts/loop/land.sh` |
 | 8 Close | Close note (tier, review rounds, gate failures); bead closes when the PR merges; follow-ups and lessons recorded | `sweep.sh`, `bd remember` |
@@ -39,6 +39,20 @@ conflicted only in status rows, and each paid a new review round for an unchange
 see. A conflict resolved in code, a test or a script changes the change and needs a new review.
 Stamps, logs and counters live in the worktree's git dir (`git rev-parse --git-path loop`),
 never in the repository. `scripts/loop/status.sh` shows where a worktree stands.
+
+**The gate lock.** Two gates in one worktree build the same `target/` and clone
+`conformance/.ifc5` at once and break each other: linker errors that needed `cargo clean -p`,
+clone races. It happened whenever a session left a gate running in the background and ended its
+turn, so that the Stop hook started a second one (archicraft-sre3.6.2, archicraft-y1v0h,
+archicraft-7cbh.1). So `gate.sh` holds a per-worktree lock for its whole run: `gate.lock` in the
+state dir, a symlink whose target is the gate's PID (`loop_gate_lock` in `scripts/loop/lib.sh`),
+released by a trap when the gate ends, after a failed step and on SIGINT or SIGTERM. A gate started
+while a live one holds the lock exits at once with status 3, names that gate's PID and runs no
+step; the Stop hook then starts no gate and blocks, asking the session to wait for the running one
+(in the foreground or with a Monitor) before it ends the turn. That block counts like any other
+towards the three per tree. A lock whose PID is dead, or by now belongs to a program that is no
+`gate.sh` (a gate killed by SIGKILL), is taken over. Gates of different worktrees run side by side:
+each has its own `target/` and state dir.
 
 **Stop rules.** Three gate failures on the same problem or two failed reviews: the session runs
 `scripts/loop/escalate.sh "<reason>"`. The first time, a bead below tier `max` moves one tier
@@ -141,7 +155,7 @@ Instructions are soft; these are not:
 | Hook `guard-bash` (PreToolUse Bash) | No force push, no push to `main`, no PR merge without `--auto`, no `--admin` but the one merge the user approved (below), no auto-merge for a PR that changes `.github/workflows/` or `.claude/settings.json`; code commits only on a bead branch with a gate on the exact tree and a review that covers it; stamps cannot be written by hand, nor the hooks that write them from their input run by hand; the reviewer runs read-only commands |
 | Hook `user-merge` (PreToolUse and PostToolUse AskUserQuestion) | The user's answer `Merge #<n>` to a question naming `PR #<n> at <sha>` writes the stamp `user-merge.<n>` that lets `guard-bash` through one admin merge of that commit; a call that brings its own answers is refused (The user's approval of a merge, below) |
 | Hook `review-verdict` (SubagentStop) | The reviewer's `VERDICT: PASS` stamps the tree, only when the gate passed on it; the verdict comes from the reviewer's last message or, when that has none, from the report it handed back through `SubagentHandback` in the same run (read from the agent transcript, waiting up to 10 s for the hand-back's row, which Claude Code can write after the hook started); a stop without any verdict says so and leaves an earlier PASS stamp alone |
-| Hook `stop-gate` (Stop) | A bead session does not end with uncommitted code that has not passed the gate and the review; it runs the gate, blocks at most three times per tree, and `escalate.sh` (the stop rules) and `pause.sh` are the explicit ways out |
+| Hook `stop-gate` (Stop) | A bead session does not end with uncommitted code that has not passed the gate and the review; it runs the gate, or, while a gate already runs in the worktree (the gate lock), starts none and asks the session to wait for it; it blocks at most three times per tree, and `escalate.sh` (the stop rules) and `pause.sh` are the explicit ways out |
 | Hook `session-context` (SessionStart) | New, resumed and compacted sessions see the loop state |
 | CI job `Loop policy` | Bead PR titles start with the bead id; bead PRs never change `.beads/`; golden files change only with the PR label `format-change`; loop files change only in a bead labelled `loop` (labels read live at run time, since `gh pr create` attaches them after the PR is opened); headless layering; the hooks' self-test |
 | CI workflow `User review` | A PR that changes `.github/workflows/` or `.claude/settings.json` (or `LOOP_USER_REVIEW_PATHS`) gets the failing status `User review`, decided by the base's `scripts/loop/ci-user-review.sh` (`pull_request_target`), never by the PR's own scripts; the Actions event policy `User review on pull_request_target` lets it run once GitHub blocks that event by default (below) |

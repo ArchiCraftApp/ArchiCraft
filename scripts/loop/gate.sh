@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 # The bead gate (docs/loop.md): every check a change must pass before review and commit.
 # Runs all steps, prints the tail of each failing step and, when everything passes on an
-# unchanged tree, writes the gate stamp the commit guard and land.sh require.
+# unchanged tree, writes the gate stamp the commit guard and land.sh require. Holds the worktree's
+# gate lock (loop_gate_lock) for its whole run: while another gate runs in the same worktree it
+# exits at once with status 3 and runs no step.
 # Usage: scripts/loop/gate.sh
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cd "$(loop_root)" || exit 2
 
 dir="$(loop_dir)"
+trap loop_gate_lock_release EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! holder="$(loop_gate_lock_take)"; then
+    echo "GATE BUSY: scripts/loop/gate.sh already runs in this worktree (PID $holder), and two gates in one"
+    echo "worktree break each other's builds. Wait until it ends and use its result, or run the gate again then."
+    exit "$LOOP_GATE_BUSY"
+fi
 bead="$(loop_bead_from_branch || true)"
 tree="$(loop_tree_hash)"
 changed="$(loop_changed_files)"

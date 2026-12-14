@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Stop: a bead session does not end with uncommitted code that has not passed the gate and the
 # review. Runs the gate when the tree has no result yet (a failure is remembered per tree, so
-# stopping again without edits does not rerun it). After three blocks on the same tree it lets
-# the session stop and asks for the stop rule (escalate.sh). scripts/loop/pause.sh stops on purpose.
+# stopping again without edits does not rerun it); while a gate already runs in the worktree (its
+# lock, loop_gate_lock), it starts none and asks the session to wait for that one. After three
+# blocks on the same tree it lets the session stop and asks for the stop rule (escalate.sh).
+# scripts/loop/pause.sh stops on purpose.
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
@@ -25,8 +27,16 @@ fi
 echo "$tree $((count + 1))" >"$dir/stop-blocks"
 
 way_out="If you must stop here (a question for the user, a blocker), run scripts/loop/pause.sh \"<reason>\" first."
+# A gate the session started (in the background) still runs: a second one would break its build.
+wait_for_gate() {
+    local pid
+    pid="$(loop_gate_holder)" || return 0
+    hook_block "Bead $bead: scripts/loop/gate.sh is running in this worktree (PID $pid), so this hook starts no second gate. Wait until it ends before you end the turn (in the foreground, or with a Monitor until PID $pid exits), then act on its result. $way_out"
+}
+wait_for_gate
 if ! loop_stamp_valid gate.ok "$tree" && ! loop_stamp_valid gate.fail "$tree"; then
     "$HOOK_ROOT/scripts/loop/gate.sh" >/dev/null 2>&1
+    [ $? -ne "$LOOP_GATE_BUSY" ] || wait_for_gate # one started since the check above
 fi
 if loop_stamp_valid gate.ok "$tree"; then
     if loop_review_valid "$tree"; then
