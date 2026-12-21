@@ -69,7 +69,7 @@ pub use self::slab::{SlabPart, SlabReference};
 pub use self::space::BoundarySource;
 pub(crate) use self::vertical::Vertical;
 pub use self::vertical::VerticalLink;
-pub use self::wall::{ReferenceLine, SkinBand, WallPart};
+pub use self::wall::{ReferenceLine, SkinBand, WallPart, WallSide};
 
 /// The plan measure of an element, a read-only value the properties panel
 /// shows beside its volume (MEA-003): a wall's length along its reference
@@ -406,7 +406,9 @@ pub trait Kind: Sized {
     /// (EDT-008, EDT-009, EDT-010), and returns the part to select
     /// afterwards for each, in the order of `parts`. Polygon-based kinds
     /// answer with [`Outline::reshape_parts`], so that every one of them
-    /// edits its outline and holes alike (NFR-USE-002). The result is not
+    /// edits its outline and holes alike (NFR-USE-002); a wall moves its
+    /// ends with the same node operation and has operations of its own on
+    /// its faces and reference line (WAL-033). The result is not
     /// validated yet: [`crate::command::Command::Reshape`] validates and
     /// repairs it as any other edit. The default refuses with
     /// [`ReshapeError::Unsupported`] naming the kind.

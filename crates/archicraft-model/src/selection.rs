@@ -38,7 +38,8 @@ pub enum PartRef {
     /// ring 0, so that node edits treat wall ends and outline vertices alike.
     Node { ring: RingIndex, index: NodeIndex },
     /// Edge `index` of outline ring `ring`, from node `index` to node
-    /// `index + 1` (the last edge closes the ring).
+    /// `index + 1` (the last edge closes the ring). A wall's reference line
+    /// is edge 0 of ring 0, from its start to its end.
     Edge { ring: RingIndex, index: NodeIndex },
     /// The whole outline ring `ring`, for operations on all of its edges at
     /// once, such as offsetting every edge of a hole (EDT-010, SLB-003).

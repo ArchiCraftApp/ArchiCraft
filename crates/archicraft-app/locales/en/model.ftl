@@ -67,6 +67,8 @@ model-label-offset-all = Offset all edges
 model-label-chamfer = Chamfer corner
 model-label-curve-edge = Curve edge
 model-label-straighten-edge = Straighten edge
+model-label-move-face = Move face
+model-label-offset-wall = Offset wall
 
 ## Element kinds: the label (a name on its own, such as a heading) and the
 ## noun inside a sentence, with $count selecting the plural.
@@ -121,6 +123,9 @@ model-part-hole-edge = Edge { $index } of hole { $hole }
 model-part-outline = Outline
 model-part-hole = Hole { $hole }
 model-part-skin = Skin { $index }
+model-part-reference-line = Reference line
+model-part-exterior-face = Exterior face
+model-part-interior-face = Interior face
 model-part-segment = Segment { $index }, role { $role }
 model-part-face = Face { $index }
 model-part-solid-edge = Edge { $index }
@@ -331,6 +336,8 @@ model-error-chamfer-length = A chamfer must be longer than zero and shorter than
 model-error-curve-edge = Curved edges arrive with arc geometry.
 model-error-reshape-part = This edit does not apply to the selected part.
 model-error-reshape-unsupported = { $kind } elements do not support node and edge editing.
+model-error-face-on-reference-line = This face carries the reference line; use Offset wall.
+model-error-joined-wall-reversed = It would have to turn around to stay joined to the offset wall.
 model-problem-home-storey-missing = { $name }: the home storey is missing.
 model-problem-layer-missing = { $name }: the layer is missing.
 model-problem-material-missing = { $name }: the material is missing.

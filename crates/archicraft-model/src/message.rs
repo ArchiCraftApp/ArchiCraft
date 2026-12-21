@@ -69,6 +69,8 @@ pub const ALL_KEYS: &[&str] = &[
     "model-label-chamfer",
     "model-label-curve-edge",
     "model-label-straighten-edge",
+    "model-label-move-face",
+    "model-label-offset-wall",
     // Element kinds (KindDescriptor::label_key and noun_key).
     "model-kind-wall",
     "model-kind-wall-noun",
@@ -94,6 +96,9 @@ pub const ALL_KEYS: &[&str] = &[
     "model-part-outline",
     "model-part-hole",
     "model-part-skin",
+    "model-part-reference-line",
+    "model-part-exterior-face",
+    "model-part-interior-face",
     "model-part-segment",
     "model-part-face",
     "model-part-solid-edge",
@@ -264,6 +269,9 @@ pub const ALL_KEYS: &[&str] = &[
     "model-error-curve-edge",
     "model-error-reshape-part",
     "model-error-reshape-unsupported",
+    // Wall edits (kinds/wall.rs, wall_join.rs; WAL-033, WAL-004).
+    "model-error-face-on-reference-line",
+    "model-error-joined-wall-reversed",
     // Profiles (validate.rs, validate_profile and check_parametric_shape).
     "model-error-profile-name",
     "model-error-profile-origin",

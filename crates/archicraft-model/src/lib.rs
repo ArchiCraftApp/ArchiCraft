@@ -34,6 +34,7 @@ pub mod transfer;
 pub mod transform;
 pub mod units;
 pub mod validate;
+mod wall_join;
 
 pub use changes::{ChangeLog, ElementStamp};
 pub use command::{Command, CommandError, History};
@@ -49,7 +50,7 @@ pub use ids::{
 };
 pub use kinds::{
     BoundarySource, KindPart, PlanMeasure, ReferenceLine, SkinBand, Slab, SlabPart, SlabReference, Space, Text, Wall,
-    WallPart,
+    WallPart, WallSide,
 };
 pub use layer::Layer;
 pub use material::{CutFill, FillPattern, Material, MaterialCategory, Rgb};

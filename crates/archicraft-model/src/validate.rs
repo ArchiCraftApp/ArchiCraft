@@ -159,7 +159,7 @@ fn on_segment(a: DVec2, b: DVec2, p: DVec2) -> bool {
         && p.y <= a.y.max(b.y) + MODEL_TOLERANCE
 }
 
-fn point_segment_distance(p: DVec2, a: DVec2, b: DVec2) -> f64 {
+pub(crate) fn point_segment_distance(p: DVec2, a: DVec2, b: DVec2) -> f64 {
     let ab = b - a;
     let len2 = ab.length_squared();
     if len2 == 0.0 {

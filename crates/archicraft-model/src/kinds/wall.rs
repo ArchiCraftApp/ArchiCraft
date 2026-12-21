@@ -1,4 +1,4 @@
-//! Walls (SRS 4.11; WAL-001, WAL-003).
+//! Walls (SRS 4.11; WAL-001, WAL-003, WAL-033).
 
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunc
 use crate::fields::{self, FieldSpec, FieldType, FieldValue, Section};
 use crate::ids::{MaterialId, StoreyId};
 use crate::message::Message;
+use crate::outline::{ReshapeError, ReshapeOp};
 use crate::project::{DefaultsSlot, Project};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
@@ -94,13 +95,25 @@ impl ReferenceLine {
     }
 }
 
+/// A side of a wall: the exterior side lies on the right of the reference
+/// line's direction, the interior side on its left (WAL-003).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WallSide {
+    Exterior,
+    Interior,
+}
+
 /// The wall's own selectable parts (SEL-008), beside its start and end,
-/// which are nodes 0 and 1 of [`PartRef`](crate::selection::PartRef)'s ring 0.
+/// which are nodes 0 and 1 of [`PartRef`](crate::selection::PartRef)'s ring 0,
+/// and its reference line, edge 0 of ring 0 between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WallPart {
     /// Skin `index` of the wall's skins counted from the exterior face; a
     /// wall without a layer structure has the one skin 0.
     Skin { index: u16 },
+    /// The exterior or interior face along the whole wall, which
+    /// [`ReshapeOp::MoveFace`] drags to change the thickness (WAL-033).
+    Face { side: WallSide },
 }
 
 impl From<WallPart> for KindPart {
@@ -125,6 +138,15 @@ const START: PartRef = PartRef::Node { ring: 0, index: 0 };
 
 /// The wall's end as a selectable part (SEL-008).
 const END: PartRef = PartRef::Node { ring: 0, index: 1 };
+
+/// The wall's reference line from start to end as a selectable part, the
+/// one edge of ring 0 (SEL-008), which [`ReshapeOp::OffsetWall`] moves.
+const REFERENCE_LINE: PartRef = PartRef::Edge { ring: 0, index: 0 };
+
+/// The face on `side` as a selectable part (SEL-008).
+const fn face(side: WallSide) -> PartRef {
+    PartRef::Kind(KindPart::Wall(WallPart::Face { side }))
+}
 
 /// A straight wall (WAL-001, WAL-003).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,6 +204,73 @@ impl Wall {
             self.end + normal * inner,
             self.start + normal * inner,
         ])
+    }
+
+    /// The offset of the face on `side` from the reference line along its
+    /// left-hand normal ([`ReferenceLine::face_offsets`]).
+    pub fn face_offset(&self, side: WallSide) -> f64 {
+        let (exterior, interior) = self.reference_line.face_offsets(self.thickness);
+        match side {
+            WallSide::Exterior => exterior,
+            WallSide::Interior => interior,
+        }
+    }
+
+    /// The face on `side` along the unjoined wall, from beside the start to
+    /// beside the end (SEL-008).
+    fn face_line(&self, side: WallSide) -> [DVec2; 2] {
+        let offset = self.direction().perp() * self.face_offset(side);
+        [self.start + offset, self.end + offset]
+    }
+
+    /// The wall with the face on `side` moved to `offset` from the reference
+    /// line, along its left-hand normal (WAL-033), and start and end as they
+    /// are (WAL-004). The thickness follows: an Outside or Inside wall moves
+    /// only the dragged face; a Center wall stays centred, both faces at
+    /// `offset` from the line on either side; a Custom wall moves the
+    /// dragged face and keeps the other, its custom offset following the
+    /// exterior face. The face that carries the reference line of an
+    /// Outside or Inside wall is refused: dragging it would move the line,
+    /// which is the job of [`ReshapeOp::OffsetWall`]. Does not validate the
+    /// result: a face dragged across the other gives a thickness that
+    /// validation rejects.
+    pub fn with_face_at(&self, side: WallSide, offset: f64) -> Result<Wall, Message> {
+        if !offset.is_finite() {
+            return Err(Message::new("model-error-invalid-distance"));
+        }
+        let (exterior, interior) = self.reference_line.face_offsets(self.thickness);
+        let (reference_line, thickness) = match (self.reference_line, side) {
+            (ReferenceLine::Outside, WallSide::Exterior) | (ReferenceLine::Inside, WallSide::Interior) => {
+                return Err(Message::new("model-error-face-on-reference-line"));
+            }
+            (ReferenceLine::Outside, WallSide::Interior) => (ReferenceLine::Outside, offset - exterior),
+            (ReferenceLine::Inside, WallSide::Exterior) => (ReferenceLine::Inside, interior - offset),
+            (ReferenceLine::Center, WallSide::Exterior) => (ReferenceLine::Center, -2.0 * offset),
+            (ReferenceLine::Center, WallSide::Interior) => (ReferenceLine::Center, 2.0 * offset),
+            (ReferenceLine::Custom(_), WallSide::Exterior) => (ReferenceLine::Custom(-offset), interior - offset),
+            (ReferenceLine::Custom(custom), WallSide::Interior) => (ReferenceLine::Custom(custom), offset - exterior),
+        };
+        Ok(Wall {
+            reference_line,
+            thickness,
+            ..self.clone()
+        })
+    }
+
+    /// The wall moved by `distance` along the left-hand normal of its
+    /// reference line (WAL-033): the plan move of [`Kind::transform`], so an
+    /// offset is exactly a move by that vector.
+    pub fn offset_by(&self, distance: f64) -> Result<Wall, Message> {
+        if !distance.is_finite() {
+            return Err(Message::new("model-error-invalid-distance"));
+        }
+        let delta = self.direction().perp() * distance;
+        match self.transform(&Transform::plan_move(delta), &TransformContext::plan()) {
+            Ok(moved) => Ok(moved.value),
+            Err(TransformError::Invalid(message) | TransformError::Unsupported { reason: message, .. }) => {
+                Err(message)
+            }
+        }
     }
 
     /// The wall's base offset and top as a [`VerticalLink`] (ELM-006).
@@ -441,27 +530,45 @@ impl Kind for Wall {
         Some(PlanMeasure::Length(self.length()))
     }
 
-    /// The start and end, nodes 0 and 1 of ring 0, then the skins from the
-    /// exterior face ([`Wall::skin_bands`]) (SEL-008).
+    /// The start and end, nodes 0 and 1 of ring 0, the reference line
+    /// between them, edge 0 of ring 0, the exterior and the interior face,
+    /// then the skins from the exterior face ([`Wall::skin_bands`])
+    /// (SEL-008).
     fn part_refs(&self) -> Vec<PartRef> {
         let skins = (0..self.skin_count()).map(|index| PartRef::Kind(WallPart::Skin { index }.into()));
-        [START, END].into_iter().chain(skins).collect()
+        [
+            START,
+            END,
+            REFERENCE_LINE,
+            face(WallSide::Exterior),
+            face(WallSide::Interior),
+        ]
+        .into_iter()
+        .chain(skins)
+        .collect()
     }
 
     fn validate_part(&self, part: &PartRef) -> bool {
         match *part {
-            START | END => true,
+            START | END | REFERENCE_LINE => true,
+            PartRef::Kind(KindPart::Wall(WallPart::Face { .. })) => true,
             PartRef::Kind(KindPart::Wall(WallPart::Skin { index })) => index < self.skin_count(),
             _ => false,
         }
     }
 
     /// "Node 1" and "Node 2" for the ends, as the nodes of an outline are
-    /// named, and "Skin 1", "Skin 2", … from the exterior face.
+    /// named, "Reference line", "Exterior face" and "Interior face", and
+    /// "Skin 1", "Skin 2", … from the exterior face.
     fn part_label(&self, part: &PartRef) -> Option<Message> {
         match *part {
             START => Some(Message::new("model-part-node").count("index", 1)),
             END => Some(Message::new("model-part-node").count("index", 2)),
+            REFERENCE_LINE => Some(Message::new("model-part-reference-line")),
+            PartRef::Kind(KindPart::Wall(WallPart::Face { side })) => Some(Message::new(match side {
+                WallSide::Exterior => "model-part-exterior-face",
+                WallSide::Interior => "model-part-interior-face",
+            })),
             PartRef::Kind(KindPart::Wall(WallPart::Skin { index })) if index < self.skin_count() => {
                 Some(Message::new("model-part-skin").count("index", usize::from(index) + 1))
             }
@@ -469,26 +576,87 @@ impl Kind for Wall {
         }
     }
 
-    /// An end's point; the middle of a skin's band.
+    /// An end's point; the middle of the reference line or of a face along
+    /// the unjoined wall; the middle of a skin's band.
     fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {
         match *part {
             START => Some(self.start),
             END => Some(self.end),
             _ => {
-                let band = self.skin_outline(part)?;
-                Some(band.iter().sum::<DVec2>() / 4.0)
+                let points = self.part_outline(part)?;
+                Some(points.iter().sum::<DVec2>() / points.len() as f64)
             }
         }
     }
 
-    /// An end's point; a skin's band along the unjoined wall, from the start
-    /// on its exterior side to the end, then back on its interior side, as
-    /// the geometry's wall footprint runs.
+    /// An end's point; the reference line from start to end; a face along
+    /// the unjoined wall, in the same direction; a skin's band along the
+    /// unjoined wall, from the start on its exterior side to the end, then
+    /// back on its interior side, as the geometry's wall footprint runs.
     fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
         match *part {
             START => Some(vec![self.start]),
             END => Some(vec![self.end]),
+            REFERENCE_LINE => Some(vec![self.start, self.end]),
+            PartRef::Kind(KindPart::Wall(WallPart::Face { side })) => Some(Vec::from(self.face_line(side))),
             _ => self.skin_outline(part).map(Vec::from),
         }
+    }
+
+    /// The wall's direct manipulation (WAL-033) on its parts, all of them
+    /// checked before any changes: [`ReshapeOp::MoveNode`] on an end, as on
+    /// any outline node (NFR-USE-002); [`ReshapeOp::MoveFace`] on a face
+    /// ([`Wall::with_face_at`]), keeping start and end (WAL-004); and
+    /// [`ReshapeOp::OffsetWall`] on the reference line ([`Wall::offset_by`]),
+    /// whose `keep_joined` the reshape command carries out on the joined
+    /// walls. A part the wall does not have is not found; every other
+    /// pairing is refused. Each part stays selected.
+    fn reshape(&mut self, parts: &[PartRef], op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
+        for part in parts {
+            if !self.validate_part(part) {
+                return Err(ReshapeError::NotFound(Message::new(match part {
+                    PartRef::Node { ring: 0, .. } => "model-error-node-missing",
+                    PartRef::Edge { ring: 0, .. } => "model-error-edge-missing",
+                    PartRef::Node { .. } | PartRef::Edge { .. } | PartRef::Ring { .. } => "model-error-ring-missing",
+                    PartRef::Kind(_) => "model-error-reshape-part",
+                })));
+            }
+            let takes = matches!(
+                (*part, op),
+                (START | END, ReshapeOp::MoveNode { .. })
+                    | (PartRef::Kind(KindPart::Wall(WallPart::Face { .. })), ReshapeOp::MoveFace { .. })
+                    | (REFERENCE_LINE, ReshapeOp::OffsetWall { .. })
+            );
+            if !takes {
+                return Err(ReshapeError::Invalid(Message::new("model-error-reshape-part")));
+            }
+        }
+        let mut wall = self.clone();
+        let mut done: Vec<PartRef> = Vec::with_capacity(parts.len());
+        for &part in parts {
+            if done.contains(&part) {
+                continue;
+            }
+            done.push(part);
+            wall = match (part, *op) {
+                (START, ReshapeOp::MoveNode { to }) => {
+                    validate::check_point(to).map_err(ReshapeError::Invalid)?;
+                    Wall { start: to, ..wall }
+                }
+                (END, ReshapeOp::MoveNode { to }) => {
+                    validate::check_point(to).map_err(ReshapeError::Invalid)?;
+                    Wall { end: to, ..wall }
+                }
+                (PartRef::Kind(KindPart::Wall(WallPart::Face { side })), ReshapeOp::MoveFace { offset }) => {
+                    wall.with_face_at(side, offset).map_err(ReshapeError::Invalid)?
+                }
+                (REFERENCE_LINE, ReshapeOp::OffsetWall { distance, .. }) => {
+                    wall.offset_by(distance).map_err(ReshapeError::Invalid)?
+                }
+                _ => return Err(ReshapeError::Invalid(Message::new("model-error-reshape-part"))),
+            };
+        }
+        *self = wall;
+        Ok(parts.iter().map(|&part| Some(part)).collect())
     }
 }

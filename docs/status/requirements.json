@@ -1951,7 +1951,7 @@
       "status": "partial",
       "remaining_effort": "S",
       "evidence": "",
-      "gap": "Structure clause cannot be exercised: no layer structures exist. No explicit test asserting the reference line stays put after a thickness change.",
+      "gap": "Structure clause cannot be exercised: no layer structures exist. The thickness clause is pinned: a thickness edit through UpdateElements (the properties strip) and a face drag (ReshapeOp::MoveFace) keep start and end bit-identical for all four reference-line locations (crates/archicraft-model/tests/wall_reshape.rs).",
       "depends_on": []
     },
     {
@@ -2159,9 +2159,9 @@
       "priority": "M",
       "section": "4.11",
       "status": "partial",
-      "remaining_effort": "L",
+      "remaining_effort": "M",
       "evidence": "",
-      "gap": "Endpoint handles, face drag for thickness, parallel offset, curve/straighten, arc radius change, all with numeric input; UI move of elements.",
+      "gap": "Endpoint, face and parallel-offset edits exist at model level: ReshapeOp::MoveNode on a wall end, ReshapeOp::MoveFace on WallPart::Face (thickness follows, reference line stays) and ReshapeOp::OffsetWall with keep_joined, which moves the joined walls' ends and T stems onto the offset line (crates/archicraft-model/src/kinds/wall.rs, crates/archicraft-model/src/wall_join.rs; tests in crates/archicraft-model/tests/wall_reshape.rs). Missing: handles and numeric input in the app for them (archicraft-az5p), curve/straighten and arc radius change, UI move of elements.",
       "depends_on": []
     },
     {
