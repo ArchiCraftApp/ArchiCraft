@@ -57,7 +57,7 @@ pub use message::{Arg, Message};
 pub use profile::{ParametricShape, Profile, ProfileDimension, ProfileRegion, ProfileShape, ProfileUsage};
 pub use project::{IntegrityProblem, LockCause, PlanGrid, Project, ProjectInfo, ProjectSettings, RepairThresholds};
 pub use relations::{Relation, RelationStore, StoreyRole};
-pub use selection::{EditMode, PartRef, SelItem, Selection};
+pub use selection::{EditMode, PartRef, PartTarget, SelItem, Selection};
 pub use storey::{Storey, StoreyList};
 pub use text::{AnchorPos, TextAlign, TextStyle};
 pub use tolerance::{ANGLE_TOLERANCE, JOIN_TOLERANCE, MODEL_TOLERANCE};

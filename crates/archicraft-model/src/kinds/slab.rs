@@ -8,7 +8,7 @@ use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunc
 use crate::fields::{self, FieldSpec, FieldType, FieldValue, Section};
 use crate::ids::{MaterialId, StoreyId};
 use crate::message::Message;
-use crate::outline::Outline;
+use crate::outline::{Outline, ReshapeError, ReshapeOp};
 use crate::project::{DefaultsSlot, Project, RepairThresholds};
 use crate::selection::PartRef;
 use crate::storey::StoreyList;
@@ -269,7 +269,8 @@ impl Kind for Slab {
 
     /// The nodes and edges of the outline and every hole (SEL-008), in
     /// [`Outline::part_refs`] order: ring 0 first, then the holes, each
-    /// ring's nodes before its edges.
+    /// ring's nodes before its edges. Whole rings ([`PartRef::Ring`]) are
+    /// parts too ([`Kind::validate_part`]) but are not listed.
     fn part_refs(&self) -> Vec<PartRef> {
         self.outline.part_refs()
     }
@@ -288,5 +289,12 @@ impl Kind for Slab {
 
     fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
         self.outline.part_outline(part)
+    }
+
+    /// Edits the outline and its holes node by node and edge by edge
+    /// through [`Outline::reshape_parts`] (EDT-008, EDT-009, EDT-010,
+    /// SLB-003, SLB-008).
+    fn reshape(&mut self, parts: &[PartRef], op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
+        self.outline.reshape_parts(parts, op)
     }
 }

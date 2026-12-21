@@ -40,6 +40,15 @@ pub enum PartRef {
     /// Edge `index` of outline ring `ring`, from node `index` to node
     /// `index + 1` (the last edge closes the ring).
     Edge { ring: RingIndex, index: NodeIndex },
+    /// The whole outline ring `ring`, for operations on all of its edges at
+    /// once, such as offsetting every edge of a hole (EDT-010, SLB-003).
+    /// Kinds accept it as a part ([`Kind::validate_part`]) without listing
+    /// it among the parts picked in a view ([`Kind::part_refs`]), whose
+    /// nodes and edges cover the ring.
+    ///
+    /// [`Kind::validate_part`]: crate::kinds::Kind::validate_part
+    /// [`Kind::part_refs`]: crate::kinds::Kind::part_refs
+    Ring { ring: RingIndex },
     /// A part only one kind has, registered by that kind.
     Kind(KindPart),
 }
@@ -78,6 +87,15 @@ impl From<ElementId> for SelItem {
     fn from(element: ElementId) -> Self {
         SelItem::element(element)
     }
+}
+
+/// A part a command edits: one part of one element (EDT-008), such as the
+/// node a reshape moves. [`Selection::part_targets`] lists the selected
+/// ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PartTarget {
+    pub element: ElementId,
+    pub part: PartRef,
 }
 
 /// The edit mode of a compound element (SEL-008): while it is active, the
@@ -231,6 +249,17 @@ impl Selection {
             .iter()
             .filter(move |item| item.element == element)
             .filter_map(|item| item.part.as_ref())
+    }
+
+    /// The selected parts as command targets (EDT-008): element by element
+    /// in the order of [`Selection::elements`], each element's parts in
+    /// selection order ([`Selection::parts_of`]). Whole elements are no
+    /// targets.
+    pub fn part_targets(&self) -> Vec<PartTarget> {
+        self.elements()
+            .into_iter()
+            .flat_map(|element| self.parts_of(element).map(move |&part| PartTarget { element, part }))
+            .collect()
     }
 
     /// The number of items.

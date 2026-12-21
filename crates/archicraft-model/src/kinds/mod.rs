@@ -50,7 +50,7 @@ use crate::element::{Element, IfcClass, PredefinedType};
 use crate::fields::FieldSpec;
 use crate::ids::{MaterialId, ProfileId, StoreyId, TextStyleId};
 use crate::message::Message;
-use crate::outline::Outline;
+use crate::outline::{Outline, ReshapeError, ReshapeOp};
 use crate::profile::ProfileUsage;
 use crate::project::{DefaultsSlot, RepairThresholds};
 use crate::selection::PartRef;
@@ -399,6 +399,21 @@ pub trait Kind: Sized {
     /// [`Selection::retain_valid`]: crate::selection::Selection::retain_valid
     fn validate_part(&self, part: &PartRef) -> bool {
         self.part_refs().contains(part)
+    }
+
+    /// Applies the node, edge or ring operation `op` to every one of
+    /// `parts`, each addressed in the element as it is before the call
+    /// (EDT-008, EDT-009, EDT-010), and returns the part to select
+    /// afterwards for each, in the order of `parts`. Polygon-based kinds
+    /// answer with [`Outline::reshape_parts`], so that every one of them
+    /// edits its outline and holes alike (NFR-USE-002). The result is not
+    /// validated yet: [`crate::command::Command::Reshape`] validates and
+    /// repairs it as any other edit. The default refuses with
+    /// [`ReshapeError::Unsupported`] naming the kind.
+    fn reshape(&mut self, _parts: &[PartRef], _op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
+        Err(ReshapeError::Unsupported(
+            Message::new("model-error-reshape-unsupported").nested("kind", Message::new(Self::DESCRIPTOR.label_key)),
+        ))
     }
 
     /// The spatial node the element is placed under (Table 5-1).
@@ -788,6 +803,13 @@ macro_rules! kinds {
                 }
                 match self {
                     $($(#[$meta])* ElementKind::$Payload(k) => k.part_outline(part),)+
+                }
+            }
+
+            /// See [`Kind::reshape`].
+            pub fn reshape(&mut self, parts: &[PartRef], op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.reshape(parts, op),)+
                 }
             }
 

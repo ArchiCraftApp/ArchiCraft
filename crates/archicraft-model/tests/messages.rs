@@ -12,12 +12,13 @@ use archicraft_model::command::{JournalEntry, StoreyElements, replay};
 use archicraft_model::glam::{DVec2, DVec3};
 use archicraft_model::kinds::KINDS;
 use archicraft_model::message::{ALL_KEYS, ARG_NAMES};
+use archicraft_model::outline::ReshapeOp;
 use archicraft_model::project::{Projection, ViewCamera};
 use archicraft_model::template::default_metric_project;
 use archicraft_model::transfer::SettingsSource;
 use archicraft_model::{
-    Arg, Command, ElementId, GroupId, History, KindTag, Layer, Message, ParametricShape, Profile, Project, Relation,
-    Storey, ViewId,
+    Arg, Command, ElementId, GroupId, History, KindTag, Layer, Message, ParametricShape, PartRef, PartTarget, Profile,
+    Project, Relation, Storey, ViewId,
 };
 use common::{ground, wall};
 
@@ -46,6 +47,7 @@ const VARIANTS: &[&str] = &[
     "DeleteElements",
     "UpdateElements",
     "MoveElements",
+    "Reshape",
     "InsertStorey",
     "DeleteStorey",
     "RenameStorey",
@@ -85,6 +87,7 @@ fn variant(command: &Command) -> &'static str {
         Command::DeleteElements(_) => "DeleteElements",
         Command::UpdateElements(_) => "UpdateElements",
         Command::MoveElements { .. } => "MoveElements",
+        Command::Reshape { .. } => "Reshape",
         Command::InsertStorey { .. } => "InsertStorey",
         Command::DeleteStorey { .. } => "DeleteStorey",
         Command::RenameStorey { .. } => "RenameStorey",
@@ -234,6 +237,13 @@ fn one_of_each(p: &Project) -> Vec<Command> {
             name: "Street".into(),
         },
         Command::DeleteView { view: p.views[0].id },
+        Command::Reshape {
+            targets: vec![PartTarget {
+                element: w.id,
+                part: PartRef::Ring { ring: 0 },
+            }],
+            op: ReshapeOp::OffsetAll { distance: 0.1 },
+        },
     ]
 }
 

@@ -26,7 +26,7 @@ use geo::algorithm::buffer::{Buffer, BufferStyle, LineJoin};
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
-use super::{Edge, EdgeData, NodeIndex, Outline, Ring, RingIndex, Vertex};
+use super::{Edge, EdgeData, EdgeShape, NodeIndex, Outline, Ring, RingIndex, Vertex};
 use crate::message::Message;
 use crate::selection::PartRef;
 use crate::tolerance::{coincident, is_parallel};
@@ -67,21 +67,46 @@ pub enum ReshapeOp {
     Straighten,
 }
 
+impl ReshapeOp {
+    /// Message key of the operation's name as a command label, for example
+    /// `model-label-offset-edge` ("Offset edge") (NFR-L10N-001).
+    pub fn label_key(&self) -> &'static str {
+        match self {
+            ReshapeOp::MoveNode { .. } => "model-label-move-node",
+            ReshapeOp::InsertNode { .. } => "model-label-insert-node",
+            ReshapeOp::DeleteNode => "model-label-delete-node",
+            ReshapeOp::MoveEdge { .. } => "model-label-move-edge",
+            ReshapeOp::OffsetEdge { .. } => "model-label-offset-edge",
+            ReshapeOp::OffsetAll { .. } => "model-label-offset-all",
+            ReshapeOp::Chamfer { .. } => "model-label-chamfer",
+            ReshapeOp::CurveEdge { .. } => "model-label-curve-edge",
+            ReshapeOp::Straighten => "model-label-straighten-edge",
+        }
+    }
+}
+
 /// Why an outline operation was refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReshapeError {
     /// The addressed ring, node or edge does not exist, for example because
     /// an earlier edit renumbered the ring.
     NotFound(Message),
-    /// The operation cannot give a valid ring.
+    /// The operation cannot give a valid ring, or does not apply to the
+    /// addressed part.
     Invalid(Message),
+    /// The element's kind has no outline to reshape
+    /// ([`Kind::reshape`](crate::kinds::Kind::reshape)); the message names
+    /// the kind.
+    Unsupported(Message),
 }
 
 impl ReshapeError {
     /// The text for the user.
     pub fn message(&self) -> &Message {
         match self {
-            ReshapeError::NotFound(message) | ReshapeError::Invalid(message) => message,
+            ReshapeError::NotFound(message) | ReshapeError::Invalid(message) | ReshapeError::Unsupported(message) => {
+                message
+            }
         }
     }
 }
@@ -417,6 +442,218 @@ impl<E: EdgeData> Outline<E> {
             ring,
             index: node_index(i),
         })
+    }
+}
+
+impl<E: EdgeData> Outline<E> {
+    /// Applies `op` to `part` (EDT-008, EDT-009, EDT-010): the operations
+    /// above, each on the parts it takes. A node takes [`ReshapeOp::MoveNode`],
+    /// [`ReshapeOp::DeleteNode`] and [`ReshapeOp::Chamfer`]; an edge
+    /// [`ReshapeOp::InsertNode`], [`ReshapeOp::MoveEdge`],
+    /// [`ReshapeOp::OffsetEdge`], [`ReshapeOp::OffsetAll`] (of its ring),
+    /// [`ReshapeOp::CurveEdge`] and [`ReshapeOp::Straighten`]; a whole ring
+    /// [`ReshapeOp::OffsetAll`]. Every other pairing is refused.
+    ///
+    /// Returns the part to select afterwards: the moved node or edge, the
+    /// inserted node, the chamfer's edge, the offset ring; `None` after a
+    /// node is deleted or all edges are offset from one of them, which may
+    /// renumber the ring. Curved edges arrive with arc geometry, so
+    /// [`ReshapeOp::CurveEdge`] is refused, and [`ReshapeOp::Straighten`]
+    /// leaves the straight edges of today as they are.
+    pub fn reshape(&mut self, part: &PartRef, op: &ReshapeOp) -> Result<Option<PartRef>, ReshapeError> {
+        match (*part, *op) {
+            (PartRef::Node { ring, index }, ReshapeOp::MoveNode { to }) => self.move_node(ring, index, to).map(Some),
+            (PartRef::Node { ring, index }, ReshapeOp::DeleteNode) => self.delete_node(ring, index).map(|()| None),
+            (PartRef::Node { ring, index }, ReshapeOp::Chamfer { distance }) => {
+                self.chamfer(ring, index, distance).map(Some)
+            }
+            (PartRef::Edge { ring, index }, ReshapeOp::InsertNode { at }) => {
+                self.insert_node(ring, index, at).map(Some)
+            }
+            (PartRef::Edge { ring, index }, ReshapeOp::MoveEdge { delta, keep_directions }) => {
+                self.move_edge(ring, index, delta, keep_directions).map(Some)
+            }
+            (PartRef::Edge { ring, index }, ReshapeOp::OffsetEdge { distance }) => {
+                self.offset_edge(ring, index, distance).map(Some)
+            }
+            (PartRef::Edge { ring, index }, ReshapeOp::OffsetAll { distance }) => {
+                self.locate(ring, index, edge_missing)?;
+                self.offset_all(ring, distance).map(|()| None)
+            }
+            (PartRef::Ring { ring }, ReshapeOp::OffsetAll { distance }) => {
+                self.offset_all(ring, distance).map(|()| Some(*part))
+            }
+            (PartRef::Edge { ring, index }, ReshapeOp::CurveEdge { through }) => {
+                check_target(through)?;
+                self.locate(ring, index, edge_missing)?;
+                Err(ReshapeError::Invalid(Message::new("model-error-curve-edge")))
+            }
+            (PartRef::Edge { ring, index }, ReshapeOp::Straighten) => {
+                let (r, i) = self.locate(ring, index, edge_missing)?;
+                r.vertices[i].next.shape = EdgeShape::Line;
+                Ok(Some(*part))
+            }
+            _ => Err(ReshapeError::Invalid(Message::new("model-error-reshape-part"))),
+        }
+    }
+}
+
+/// The ring a node, edge or ring part lies on.
+fn ring_of(part: &PartRef) -> Option<RingIndex> {
+    match *part {
+        PartRef::Node { ring, .. } | PartRef::Edge { ring, .. } | PartRef::Ring { ring } => Some(ring),
+        PartRef::Kind(_) => None,
+    }
+}
+
+/// The ring and position of a node or edge part, `None` for any other.
+fn ring_position(part: &PartRef) -> Option<(RingIndex, usize)> {
+    match *part {
+        PartRef::Node { ring, index } | PartRef::Edge { ring, index } => Some((ring, usize::try_from(index).ok()?)),
+        PartRef::Ring { .. } | PartRef::Kind(_) => None,
+    }
+}
+
+impl<E: EdgeData> Outline<E> {
+    /// Applies `op` to every one of `parts` at once, each part addressed in
+    /// the outline as it is before the call, as a selection of several
+    /// parts of one element addresses them (EDT-008, EDT-009, EDT-010).
+    /// Returns the part to select afterwards for each of `parts`, in its
+    /// order, as [`Outline::reshape`] does for one, renumbered where a later
+    /// operation shifted it (`None` where it no longer lies where the
+    /// operation put it).
+    ///
+    /// Each part is first checked on its own against the outline as it is,
+    /// so a missing or stale part, or one the operation does not take,
+    /// refuses the whole call, leaving the outline as it was. Then:
+    /// offsets of edges ([`ReshapeOp::OffsetEdge`], and
+    /// [`ReshapeOp::MoveEdge`] keeping the directions) move all the edges
+    /// of a ring in one [`Outline::offset_ring`], so that neighbouring
+    /// edges meet as their moved lines do; [`ReshapeOp::OffsetAll`] offsets
+    /// each ring once, however many of its parts are given; a translating
+    /// [`ReshapeOp::MoveEdge`] moves every node of the given edges once,
+    /// so that two edges sharing a node move it by the drag, not twice; the
+    /// other operations apply part by part from the highest ring and index
+    /// down, so that a node they insert or remove does not renumber a part
+    /// still to come. A part given twice is applied once.
+    pub fn reshape_parts(&mut self, parts: &[PartRef], op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
+        for part in parts {
+            self.clone().reshape(part, op)?;
+        }
+        match *op {
+            ReshapeOp::OffsetAll { distance } => {
+                let mut done: Vec<RingIndex> = Vec::new();
+                for ring in parts.iter().filter_map(ring_of) {
+                    if !done.contains(&ring) {
+                        self.offset_all(ring, distance)?;
+                        done.push(ring);
+                    }
+                }
+                Ok(parts
+                    .iter()
+                    .map(|part| matches!(part, PartRef::Ring { .. }).then_some(*part))
+                    .collect())
+            }
+            ReshapeOp::OffsetEdge { .. }
+            | ReshapeOp::MoveEdge {
+                keep_directions: true, ..
+            } => self.offset_edges(parts, op),
+            ReshapeOp::MoveEdge {
+                delta,
+                keep_directions: false,
+            } => {
+                let mut moved: Vec<(RingIndex, usize)> = Vec::new();
+                for (ring, i) in parts.iter().filter_map(ring_position) {
+                    let n = self.ring(ring).map_or(0, Ring::len);
+                    for node in [(ring, i), (ring, (i + 1) % n)] {
+                        if !moved.contains(&node) {
+                            moved.push(node);
+                        }
+                    }
+                }
+                for &(ring, i) in &moved {
+                    if let Some(r) = self.ring_mut(ring) {
+                        r.vertices[i].point += delta;
+                    }
+                }
+                Ok(parts.iter().map(|part| Some(*part)).collect())
+            }
+            _ => {
+                let mut order: Vec<usize> = (0..parts.len()).collect();
+                order.sort_by_key(|&k| std::cmp::Reverse(ring_position(&parts[k])));
+                let mut placed: Vec<Option<(PartRef, Vec<DVec2>)>> = vec![None; parts.len()];
+                let mut applied: Vec<usize> = Vec::new();
+                for k in order {
+                    if let Some(&same) = applied.iter().find(|&&j| parts[j] == parts[k]) {
+                        placed[k] = placed[same].clone();
+                        continue;
+                    }
+                    let follow_up = self.reshape(&parts[k], op)?;
+                    placed[k] = follow_up.and_then(|part| self.part_outline(&part).map(|points| (part, points)));
+                    applied.push(k);
+                }
+                Ok(placed
+                    .into_iter()
+                    .map(|placed| placed.and_then(|(part, points)| self.find_part(part, &points)))
+                    .collect())
+            }
+        }
+    }
+
+    /// Offsets the edges `parts` by the distance `op` gives each (EDT-010),
+    /// all edges of a ring in one [`Outline::offset_ring`]. Returns each
+    /// edge's new index.
+    fn offset_edges(&mut self, parts: &[PartRef], op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
+        let mut rings: Vec<(RingIndex, Vec<f64>)> = Vec::new();
+        for (ring, i) in parts.iter().filter_map(ring_position) {
+            let r = self.ring(ring).ok_or_else(ring_missing)?;
+            let distance = match *op {
+                ReshapeOp::OffsetEdge { distance } => distance,
+                ReshapeOp::MoveEdge { delta, .. } => delta.dot(outward(direction(r, i))),
+                _ => 0.0,
+            };
+            let len = r.len();
+            let k = match rings.iter().position(|(other, _)| *other == ring) {
+                Some(k) => k,
+                None => {
+                    rings.push((ring, vec![0.0; len]));
+                    rings.len() - 1
+                }
+            };
+            rings[k].1[i] = distance;
+        }
+        let mut renumbered: Vec<(RingIndex, Vec<NodeIndex>)> = Vec::with_capacity(rings.len());
+        for (ring, distances) in rings {
+            renumbered.push((ring, self.offset_ring(ring, &distances)?));
+        }
+        Ok(parts
+            .iter()
+            .map(|part| {
+                let (ring, i) = ring_position(part)?;
+                let (_, edges) = renumbered.iter().find(|(other, _)| *other == ring)?;
+                Some(PartRef::Edge { ring, index: edges[i] })
+            })
+            .collect())
+    }
+
+    /// The part of the same sort and ring as `part` whose
+    /// [`Outline::part_outline`] is `points`: `part` itself if it still
+    /// is, otherwise the one a later operation renumbered it to.
+    fn find_part(&self, part: PartRef, points: &[DVec2]) -> Option<PartRef> {
+        let lies_there = |candidate: &PartRef| self.part_outline(candidate).is_some_and(|other| other == points);
+        if let PartRef::Ring { .. } = part {
+            return self.has_part(&part).then_some(part);
+        }
+        if lies_there(&part) {
+            return Some(part);
+        }
+        let ring = ring_of(&part)?;
+        self.part_refs()
+            .into_iter()
+            .filter(|candidate| {
+                ring_of(candidate) == Some(ring) && std::mem::discriminant(candidate) == std::mem::discriminant(&part)
+            })
+            .find(lies_there)
     }
 }
 

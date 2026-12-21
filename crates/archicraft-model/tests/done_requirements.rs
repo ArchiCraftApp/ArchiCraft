@@ -13,7 +13,7 @@ mod common;
 
 use archicraft_model::command::{DEFAULT_UNDO_LIMIT, JournalEntry, StoreyElements, replay};
 use archicraft_model::glam::{DVec2, DVec3};
-use archicraft_model::outline::Outline;
+use archicraft_model::outline::{Outline, ReshapeOp};
 use archicraft_model::project::{Building, DefaultsSlot, Location, ProjectInfo, Projection, Site, ViewCamera};
 use archicraft_model::template::default_metric_project;
 use archicraft_model::transfer::SettingsSource;
@@ -21,8 +21,8 @@ use archicraft_model::units::{LengthUnit, NumberFormat, format_angle, format_len
 use archicraft_model::validate::validate_element;
 use archicraft_model::{
     Command, CommandError, Element, ElementKind, GroupId, History, IfcClass, KindTag, Layer, LayerId, MaterialId,
-    Message, ParametricShape, Position, Profile, Project, ReferenceLine, Relation, Slab, SlabReference, Storey,
-    StoreyId, StructuralFunction, TopLink, ViewId, Wall,
+    Message, ParametricShape, PartRef, PartTarget, Position, Profile, Project, ReferenceLine, Relation, Slab,
+    SlabReference, Storey, StoreyId, StructuralFunction, TopLink, ViewId, Wall,
 };
 use common::{ground, wall};
 
@@ -706,10 +706,11 @@ fn variant(command: &Command) -> usize {
         Command::SetViewCamera { .. } => 32,
         Command::RenameView { .. } => 33,
         Command::DeleteView { .. } => 34,
+        Command::Reshape { .. } => 35,
     }
 }
 
-const VARIANTS: usize = 35;
+const VARIANTS: usize = 36;
 
 /// A recorded session that executes every command variant at least once.
 struct Session {
@@ -752,6 +753,19 @@ fn scripted_session() -> Session {
         Command::MoveElements {
             ids: vec![wid],
             delta: DVec2::new(0.5, 0.25),
+        },
+    );
+    let floor = p.new_slab(g, rectangle(DVec2::new(0.0, 5.0), DVec2::new(4.0, 8.0)), Vec::new(), 0);
+    let floor_id = floor.id;
+    run(&mut p, Command::AddElements(vec![floor]));
+    run(
+        &mut p,
+        Command::Reshape {
+            targets: vec![PartTarget {
+                element: floor_id,
+                part: PartRef::Edge { ring: 0, index: 0 },
+            }],
+            op: ReshapeOp::OffsetEdge { distance: 0.5 },
         },
     );
     let basement = Storey::new("-01 Basement", 0.0, 2.6);

@@ -19,6 +19,7 @@
 
 use std::fmt::Debug;
 
+use geo::InteriorPoint;
 use glam::DVec2;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -381,12 +382,15 @@ impl<E: EdgeData> Outline<E> {
     }
 }
 
-/// The outline's nodes and edges as selectable parts (SEL-008). Every
-/// polygon-based kind answers its [`Kind`](crate::kinds::Kind) part hooks
-/// with these, so that node and edge editing works alike on all of them.
+/// The outline's nodes, edges and rings as selectable parts (SEL-008).
+/// Every polygon-based kind answers its [`Kind`](crate::kinds::Kind) part
+/// hooks with these, so that node and edge editing works alike on all of
+/// them. Whole rings ([`PartRef::Ring`]) are parts the outline has, named,
+/// placed and outlined, but [`Outline::part_refs`] does not list them.
 impl<E: EdgeData> Outline<E> {
     /// The nodes and edges, ring by ring: a ring's nodes in order, then its
-    /// edges in order (edge `i` from node `i` to node `i + 1`).
+    /// edges in order (edge `i` from node `i` to node `i + 1`). The whole
+    /// rings are not listed: their nodes and edges cover them.
     pub fn part_refs(&self) -> Vec<PartRef> {
         let mut parts = Vec::with_capacity(2 * self.node_count());
         for (ring, r) in self.indexed_rings() {
@@ -403,20 +407,35 @@ impl<E: EdgeData> Outline<E> {
         let (ring, index, is_node) = match *part {
             PartRef::Node { ring, index } => (ring, index, true),
             PartRef::Edge { ring, index } => (ring, index, false),
-            PartRef::Kind(_) => return None,
+            PartRef::Ring { .. } | PartRef::Kind(_) => return None,
         };
         let r = self.ring(ring)?;
         (usize::try_from(index).is_ok_and(|i| i < r.len())).then_some((r, ring, index, is_node))
     }
 
-    /// Whether the outline has the node or edge `part`.
+    /// The ring a [`PartRef::Ring`] part addresses, if the outline has it.
+    fn whole_ring(&self, part: &PartRef) -> Option<(&Ring<E>, RingIndex)> {
+        match *part {
+            PartRef::Ring { ring } => self.ring(ring).map(|r| (r, ring)),
+            _ => None,
+        }
+    }
+
+    /// Whether the outline has the node, edge or ring `part`.
     pub fn has_part(&self, part: &PartRef) -> bool {
-        self.ring_part(part).is_some()
+        self.ring_part(part).is_some() || self.whole_ring(part).is_some()
     }
 
     /// The part's name, numbered from one (NFR-L10N-001): "Node 3", "Edge 2
-    /// of hole 1".
+    /// of hole 1", "Outline", "Hole 1".
     pub fn part_label(&self, part: &PartRef) -> Option<Message> {
+        if let Some((_, ring)) = self.whole_ring(part) {
+            return Some(if ring == OUTER_RING {
+                Message::new("model-part-outline")
+            } else {
+                Message::new("model-part-hole").count("hole", usize::from(ring))
+            });
+        }
         let (_, ring, index, is_node) = self.ring_part(part)?;
         let key = match (is_node, ring == OUTER_RING) {
             (true, true) => "model-part-node",
@@ -432,8 +451,15 @@ impl<E: EdgeData> Outline<E> {
         })
     }
 
-    /// A node's point or the middle of an edge.
+    /// A node's point, the middle of an edge, or a point inside a ring.
     pub fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {
+        if let Some((r, _)) = self.whole_ring(part) {
+            let polygon = geo::Polygon::new(r.to_geo(), Vec::new());
+            return polygon
+                .interior_point()
+                .map(|p| DVec2::new(p.x(), p.y()))
+                .or_else(|| r.points().next());
+        }
         let (r, _, index, is_node) = self.ring_part(part)?;
         Some(if is_node {
             r.node(index)
@@ -443,8 +469,12 @@ impl<E: EdgeData> Outline<E> {
         })
     }
 
-    /// A node's point, or an edge's start and end.
+    /// A node's point, an edge's start and end, or a ring's nodes as a
+    /// closed polygon without the first point repeated.
     pub fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
+        if let Some((r, _)) = self.whole_ring(part) {
+            return Some(r.points().collect());
+        }
         let (r, _, index, is_node) = self.ring_part(part)?;
         Some(if is_node {
             vec![r.node(index)]
