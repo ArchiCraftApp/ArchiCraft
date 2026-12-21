@@ -1,6 +1,7 @@
 //! User preferences, stored outside projects (SET-001, PRJ-007): opening a
 //! project never changes them.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use archicraft_model::units::NumberFormat;
@@ -104,6 +105,12 @@ pub struct Preferences {
     pub recent: Vec<PathBuf>,
     /// File name of the newest crash report the user has been told about.
     pub last_crash_report: Option<String>,
+    /// The edit palette's command used last on each kind and part class,
+    /// preselected when the palette opens (EDT-008): by
+    /// [`last_used_key`](crate::tools::palette::last_used_key), such as
+    /// `slab.node`, the command's code, such as `delete-node`. A command
+    /// this version does not know is ignored.
+    pub palette_last: BTreeMap<String, String>,
 }
 
 impl Default for Preferences {
@@ -134,6 +141,7 @@ impl Default for Preferences {
             browser_shown: true,
             recent: Vec::new(),
             last_crash_report: None,
+            palette_last: BTreeMap::new(),
         }
     }
 }
@@ -260,6 +268,7 @@ impl Preferences {
             browser_shown,
             recent,
             last_crash_report,
+            palette_last,
         } = edited;
         macro_rules! take_edited {
             ($($field:ident),* $(,)?) => {
@@ -294,6 +303,7 @@ impl Preferences {
             browser_shown,
             recent,
             last_crash_report,
+            palette_last,
         );
         merged
     }
@@ -378,6 +388,24 @@ mod tests {
         assert_eq!(prefs.recent[0], Path::new("/p/3.ifcx"));
         prefs.save(&path).unwrap();
         assert_eq!(Preferences::load(&path), prefs);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// EDT-008: the edit palette's last-used commands are empty in a file
+    /// written before they existed, and survive a restart.
+    #[test]
+    fn the_palettes_last_used_commands_default_to_none_and_persist() {
+        let dir = std::env::temp_dir().join(format!("archicraft-prefs-palette-{}", std::process::id()));
+        let path = dir.join("preferences.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, r#"{"author": "Ada"}"#).unwrap();
+        let old = Preferences::load(&path);
+        assert_eq!(old.author, "Ada");
+        assert!(old.palette_last.is_empty());
+        let mut prefs = Preferences::default();
+        prefs.palette_last.insert("slab.node".into(), "delete-node".into());
+        prefs.save(&path).unwrap();
+        assert_eq!(Preferences::load(&path).palette_last, prefs.palette_last);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

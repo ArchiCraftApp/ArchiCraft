@@ -13,12 +13,14 @@
 //! the persistent selection region (SEL-005) through the plan view's area
 //! input and takes no points; moving the region takes two points
 //! (`MoveRegionTool`). The handles of the selected elements and their hit
-//! test are in [`handles`] (EDT-008, EDT-009).
+//! test are in [`handles`] (EDT-008, EDT-009); a click on a handle opens
+//! the contextual edit palette of [`palette`] (EDT-008).
 
 mod column;
 mod contour;
 pub mod handles;
 mod measure;
+pub mod palette;
 mod region;
 mod slab;
 mod space;
