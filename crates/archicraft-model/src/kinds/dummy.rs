@@ -20,6 +20,7 @@ use crate::element::{Element, IfcClass, Position, PredefinedType, StructuralFunc
 use crate::fields::FieldSpec;
 use crate::ids::{ElementId, MaterialId, ProfileId, StoreyId};
 use crate::message::Message;
+use crate::outline::ReshapeError;
 use crate::profile::ProfileUsage;
 use crate::project::Project;
 use crate::selection::PartRef;
@@ -412,6 +413,17 @@ impl Kind for Dummy {
     /// The part's cell.
     fn part_outline(&self, part: &PartRef) -> Option<Vec<DVec2>> {
         self.part_cell(part).map(|(_, cell)| cell.to_vec())
+    }
+
+    /// The rectangle moved by `distance` along its own y axis, the
+    /// left-hand normal of its own x axis (EDT-010): a kind besides walls
+    /// that copies through this hook, for the tests of the offset copy.
+    fn offset_copy(&self, distance: f64) -> Result<Self, ReshapeError> {
+        let (_, v) = self.axes();
+        Ok(Self {
+            origin: self.origin + v * distance,
+            ..self.clone()
+        })
     }
 
     fn container(&self) -> Container {

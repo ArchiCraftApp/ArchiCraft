@@ -514,6 +514,13 @@ impl Kind for Wall {
         self.change_link(|link| link.fix_top(height))
     }
 
+    /// The wall moved by `distance` along the left-hand normal of its
+    /// reference line ([`Wall::offset_by`], EDT-010), which is also the copy
+    /// of a chain of this one wall ([`crate::wall_chain`]).
+    fn offset_copy(&self, distance: f64) -> Result<Self, ReshapeError> {
+        self.offset_by(distance).map_err(ReshapeError::Invalid)
+    }
+
     /// The corners of the unjoined footprint: both faces at both ends.
     fn plan_bounds(&self) -> Option<(DVec2, DVec2)> {
         let normal = self.direction().perp();

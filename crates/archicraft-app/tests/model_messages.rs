@@ -20,8 +20,8 @@ use archicraft_model::units::{
     AngleUnit, AreaUnit, LengthUnit, NumberFormat, ParseError, SlopeFormat, UnitSettings, VolumeUnit, format_length,
 };
 use archicraft_model::{
-    AnchorPos, ElementKind, IfcClass, KindTag, Message, ParametricShape, PartRef, Position, PredefinedType,
-    ProfileDimension, ReferenceLine, RepairThresholds, SlabReference, StructuralFunction, WallSide,
+    AnchorPos, Command, ElementId, ElementKind, IfcClass, KindTag, Message, ParametricShape, PartRef, Position,
+    PredefinedType, ProfileDimension, ReferenceLine, RepairThresholds, SlabReference, StructuralFunction, WallSide,
 };
 use catalogue_check::{assert_catalogue_matches, variables_of_pattern};
 use fluent_syntax::ast::Entry;
@@ -92,6 +92,7 @@ fn representatives() -> Vec<Message> {
         .map(Message::new),
     );
     messages.extend(reshape_representatives());
+    messages.extend(offset_copy_representatives());
     for &kind in KindTag::ALL {
         messages.push(Message::new(kind.label_key()));
         // The noun takes a plain count for its plural, rendered by the
@@ -158,6 +159,26 @@ fn reshape_representatives() -> Vec<Message> {
             .map(|key| Message::new(key).kind("kind", KindTag::Slab)),
     );
     messages
+}
+
+/// The label of an offset copy (EDT-010) and its refusals, as the model
+/// builds them: a kind without offset copies, named by the slab's hook (the
+/// command wraps it in model-error-element-invalid), and new identities that
+/// do not match the sources.
+fn offset_copy_representatives() -> Vec<Message> {
+    let project = default_metric_project();
+    let storey = project.storeys.ground();
+    let wall = project.new_wall(storey, DVec2::ZERO, DVec2::X, 0);
+    let label = Command::OffsetCopy {
+        sources: vec![wall.id],
+        distance: 0.5,
+        new_ids: vec![ElementId::new()],
+    }
+    .label();
+    let square = vec![DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y];
+    let slab = project.new_slab(storey, square, Vec::new(), 0);
+    let unsupported = slab.kind.offset_copy(0.5).unwrap_err().message().clone();
+    vec![label, unsupported, Message::new("model-error-offset-copy-ids")]
 }
 
 /// The names of units, IFC classes, predefined types, structural functions
@@ -553,6 +574,10 @@ fn model_messages_render_in_english() {
     );
     assert_eq!(render(&Message::new("model-label-new-layer")), "New layer");
     assert_eq!(render(&Message::new(KindTag::Wall.label_key())), "Wall");
+    assert_eq!(
+        render(&Message::new("model-label-offset-copy").count("count", 4)),
+        "Offset copy of 4 elements"
+    );
 }
 
 /// NFR-L10N-001: error messages render as English sentences with lengths in
@@ -603,6 +628,14 @@ fn model_errors_render_in_english_with_project_units() {
         render(&face),
         "W-002: This face carries the reference line; use Offset wall."
     );
+    // EDT-010: a kind without offset copies is named with the element.
+    let unsupported = Message::new("model-error-element-invalid")
+        .text("name", "S-001")
+        .nested(
+            "reason",
+            Message::new("model-error-offset-copy-unsupported").nested("kind", Message::new(KindTag::Slab.label_key())),
+        );
+    assert_eq!(render(&unsupported), "S-001: Slab elements do not support offset copy.");
     let reversed = Message::new("model-error-element-invalid")
         .text("name", "W-003")
         .nested("reason", Message::new("model-error-joined-wall-reversed"));

@@ -1487,17 +1487,17 @@
       "status": "partial",
       "remaining_effort": "M",
       "evidence": "",
-      "gap": "Offset edge and offset all edges of a slab's outline or of one hole are commands: ReshapeOp::OffsetEdge and ReshapeOp::OffsetAll through Command::Reshape (crates/archicraft-model/src/command.rs), on an edge or a whole ring (PartRef::Ring, crates/archicraft-model/src/selection.rs), with the buffer fallback of Outline::offset_all where the mitre construction collapses an edge (crates/archicraft-model/src/outline/edit.rs); tests in crates/archicraft-model/tests/reshape.rs. Missing: no tool or typed-distance input invokes them in the app, and no offset copy of walls; lines, polylines and arcs do not exist.",
+      "gap": "Offset edge and offset all edges of a slab's outline or of one hole are commands: ReshapeOp::OffsetEdge and ReshapeOp::OffsetAll through Command::Reshape (crates/archicraft-model/src/command.rs), on an edge or a whole ring (PartRef::Ring, crates/archicraft-model/src/selection.rs), with the buffer fallback of Outline::offset_all where the mitre construction collapses an edge (crates/archicraft-model/src/outline/edit.rs); tests in crates/archicraft-model/tests/reshape.rs. Offset copy is a command at model level: Command::OffsetCopy { sources, distance, new_ids } (plan_offset_copy, crates/archicraft-model/src/command.rs) copies walls as joined chains (WallChain::offset_copies, crates/archicraft-model/src/wall_chain.rs, on offset_polyline of crates/archicraft-model/src/outline/edit.rs) and every other kind through the hook Kind::offset_copy (crates/archicraft-model/src/kinds/mod.rs), whose default refuses with CommandError::Unsupported naming the kind; tests in crates/archicraft-model/tests/offset_copy.rs. Missing: no tool or typed-distance input invokes the offset or the offset copy in the app (archicraft-az5p, archicraft-yaln); lines, polylines and arcs do not exist, so their Kind::offset_copy waits for archicraft-j47m.",
       "depends_on": []
     },
     {
       "id": "EDT-023",
       "priority": "S",
       "section": "4.8",
-      "status": "missing",
-      "remaining_effort": "M",
+      "status": "partial",
+      "remaining_effort": "S",
       "evidence": "",
-      "gap": "No offset copy and no wall-chain detection at the model level (junction detection lives only in resolve_end (crates/archicraft-geometry/src/wall.rs:244) for footprints).",
+      "gap": "Satisfied at model level: wall_chains (crates/archicraft-model/src/wall_chain.rs) finds the chains of walls joined end to end from reference-line end contact within MODEL_TOLERANCE on one storey (a node of three or more walls or a T stem ends a chain), and Command::OffsetCopy copies each chain with a mitred offset of its polyline (offset_polyline, crates/archicraft-model/src/outline/edit.rs) whose shared nodes are bit-identical, so the copies join again; tests in crates/archicraft-model/tests/offset_copy.rs and the L junction at every corner of the copied ring in crates/archicraft-geometry/tests/offset_copy.rs. Missing: no tool invokes the offset copy in the app (archicraft-az5p); junction relations are not recorded between the copies, since junctions still come from contact only (archicraft-ehhx).",
       "depends_on": []
     },
     {

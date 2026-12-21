@@ -30,7 +30,7 @@ use crate::selection::PartRef;
 mod boolean;
 mod edit;
 
-pub use edit::{ReshapeError, ReshapeOp};
+pub use edit::{PolylineOffset, ReshapeError, ReshapeOp, offset_polyline};
 
 /// The index of a ring in an [`Outline`]: 0 is the outer ring, 1.. the holes.
 pub type RingIndex = u16;

@@ -418,6 +418,22 @@ pub trait Kind: Sized {
         ))
     }
 
+    /// The element's parallel copy at `distance` along the left-hand normal
+    /// of its direction, a negative distance to the right (EDT-010): the
+    /// parameters only, which [`crate::command::Command::OffsetCopy`] puts
+    /// into a new element. `distance` is finite. The command copies walls
+    /// as chains joined end to end instead ([`crate::wall_chain`],
+    /// EDT-023); a wall's hook is the copy of a chain of that one wall. The
+    /// result is not validated yet; the command validates it as a new
+    /// element. The default refuses with [`ReshapeError::Unsupported`]
+    /// naming the kind.
+    fn offset_copy(&self, _distance: f64) -> Result<Self, ReshapeError> {
+        Err(ReshapeError::Unsupported(
+            Message::new("model-error-offset-copy-unsupported")
+                .nested("kind", Message::new(Self::DESCRIPTOR.label_key)),
+        ))
+    }
+
     /// The spatial node the element is placed under (Table 5-1).
     fn container(&self) -> Container {
         Container::Storey
@@ -812,6 +828,13 @@ macro_rules! kinds {
             pub fn reshape(&mut self, parts: &[PartRef], op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
                 match self {
                     $($(#[$meta])* ElementKind::$Payload(k) => k.reshape(parts, op),)+
+                }
+            }
+
+            /// See [`Kind::offset_copy`].
+            pub fn offset_copy(&self, distance: f64) -> Result<ElementKind, ReshapeError> {
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.offset_copy(distance).map(ElementKind::$Payload),)+
                 }
             }
 
