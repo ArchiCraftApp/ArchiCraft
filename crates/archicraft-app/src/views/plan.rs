@@ -25,7 +25,7 @@ use egui::{
 use super::annotation_draw::{LaidOutText, TextBlock, layout_text, paint};
 use super::area::{AreaInput, AreaShape, AreaStep};
 use super::camera::{Camera2d, ZoomHistory};
-use super::handles::{Handle, handle_shapes, selection_handles};
+use super::handles::{handle_shapes, hover_shapes};
 use super::transfer::{self, TransferMode};
 use crate::commands::{CommandId, view_keys};
 use crate::document::Document;
@@ -35,6 +35,7 @@ use crate::input::{
     TrackerMode, ViewSurface,
 };
 use crate::region::SelectionRegion;
+use crate::tools::handles::{self, Handle, selection_handles};
 use crate::tools::{TextEditor, ToolKind, ToolState};
 use crate::tr;
 use crate::workspace::{Consumer, InputFrames, Pane, Request, Workspace};
@@ -100,8 +101,12 @@ pub struct PlanViewState {
     /// (ANN-007, SEL-001).
     pub selected_texts: Vec<[Pos2; 4]>,
     /// The handles of the selected elements drawn last frame (ELM-013,
-    /// SEL-008); empty above [`MAX_HANDLES`](super::handles::MAX_HANDLES).
+    /// SEL-008, EDT-009); empty above
+    /// [`MAX_HANDLES`](crate::tools::handles::MAX_HANDLES).
     pub last_handles: Vec<Handle>,
+    /// The handle under the cursor last frame, highlighted while the view
+    /// selects (EDT-008): the part a click on it would edit.
+    pub hovered_handle: Option<Handle>,
     /// A press in the view committed the open text editor (ANN-007): until
     /// the button is released, the press and its click do nothing else.
     editor_press: bool,
@@ -143,6 +148,7 @@ impl Default for PlanViewState {
             texts: Vec::new(),
             selected_texts: Vec::new(),
             last_handles: Vec::new(),
+            hovered_handle: None,
             editor_press: false,
             last_hit: None,
             editor: None,
@@ -1005,7 +1011,8 @@ fn draw_plan(
         ));
     }
     // The handles over the selection's outlines, for the elements this plan
-    // draws (ELM-013, SEL-008).
+    // draws (ELM-013, SEL-008, EDT-009): nodes, edge midpoints, wall ends,
+    // faces and reference lines.
     let handles = selection_handles(project, selected.into_iter().filter(|id| plan.element(*id).is_some()));
     for handle in &handles {
         painter.extend(handle_shapes(
@@ -1677,6 +1684,14 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         ws,
         &palette,
     );
+    // The handle under the cursor while the view selects, within the snap
+    // radius (EDT-008, Appendix D.1), ringed in the hover colour.
+    state.hovered_handle = cursor_world
+        .filter(|_| selecting && !region_tool && !area_clicks && !response.dragged())
+        .and_then(|world| handles::hit(&state.last_handles, world, tolerance.node).copied());
+    if let Some(handle) = &state.hovered_handle {
+        painter.extend(hover_shapes(camera.to_screen(rect, handle.at), palette.hover));
+    }
     state.measure = draw_measurement(&painter, rect, &camera, ws, storey, &palette);
     let dragged_by = state
         .region_drag

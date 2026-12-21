@@ -3,7 +3,9 @@
 //! candidates Tab cycles through; clicks select through the candidates, by
 //! bodies, edges and nodes or, with the Select tool's option, by edges and
 //! nodes only. Selected elements show handles at their nodes, in the plan
-//! and in 3D, ghosted while they are locked (ELM-013).
+//! and in 3D, ghosted while they are locked (ELM-013); in the plan also at
+//! the middles of their edges, a wall's faces and reference line, and the
+//! hovered one is highlighted (EDT-008, EDT-009).
 
 #![allow(clippy::unwrap_used)]
 
@@ -16,7 +18,7 @@ use archicraft_geometry::ModelGeometry;
 use archicraft_ifcx::WriteOptions;
 use archicraft_model::glam::DVec2;
 use archicraft_model::samples::FixtureBuilder;
-use archicraft_model::{ElementId, Project, ReferenceLine};
+use archicraft_model::{ElementId, PartClass, Project, ReferenceLine};
 use common::{close_strip_overflow, data_dir, harness, open_strip_overflow};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2};
 use egui_kittest::Harness;
@@ -312,16 +314,26 @@ fn plan_handles(h: &mut App) -> Vec<(DVec2, HandleStyle)> {
         .collect()
 }
 
-/// ELM-013: a selected wall has a handle at each end, active while it can
-/// be edited; the strip's Locked toggle locks it and its handles turn
-/// ghosted, unlocking makes them active again. A wall on a locked layer is
-/// ghosted too, and the strip names the cause: the locked wall by its name,
-/// the layer by its name.
+/// ELM-013, EDT-009: a selected wall has a handle at each end, at the
+/// middle of its reference line and at the middle of each face, active
+/// while it can be edited; the strip's Locked toggle locks it and its
+/// handles turn ghosted, unlocking makes them active again. A wall on a
+/// locked layer is ghosted too, and the strip names the cause: the locked
+/// wall by its name, the layer by its name.
 #[test]
 fn locked_element_shows_ghost_handles() {
     let (mut h, ids) = open("handles-lock");
-    let ends = |y: f64| [DVec2::new(0.0, y), DVec2::new(4.0, y)];
-    let with = |points: [DVec2; 2], style| points.map(|p| (p, style)).to_vec();
+    // The walls are 30 cm thick, referenced at their centre.
+    let ends = |y: f64| {
+        [
+            DVec2::new(0.0, y),
+            DVec2::new(4.0, y),
+            DVec2::new(2.0, y),
+            DVec2::new(2.0, y - 0.15),
+            DVec2::new(2.0, y + 0.15),
+        ]
+    };
+    let with = |points: [DVec2; 5], style| points.map(|p| (p, style)).to_vec();
     assert!(plan_handles(&mut h).is_empty(), "nothing selected");
 
     click(&mut h, DVec2::new(2.0, 0.0));
@@ -365,21 +377,30 @@ fn locked_element_shows_ghost_handles() {
     assert!(plan_handles(&mut h).is_empty(), "deselected");
 }
 
-/// ELM-013: a slab's handles are its outline's vertices; with the locked
-/// wall selected as well, its handles are ghosted while the slab's stay
-/// active.
+/// ELM-013, EDT-009: a slab's handles are its outline's vertices, then its
+/// edges' midpoints; with the locked wall selected as well, its handles are
+/// ghosted while the slab's stay active.
 #[test]
 fn handles_of_a_mixed_selection_follow_each_elements_lock() {
     let (mut h, ids) = open("handles-mixed");
     click(&mut h, DVec2::new(12.0, 1.5));
     assert_eq!(selection(&mut h), [ids.slab]);
-    let corners =
-        [(6.0, 0.0), (12.0, 0.0), (12.0, 6.0), (6.0, 6.0)].map(|(x, y)| (DVec2::new(x, y), HandleStyle::Active));
+    let corners = [
+        (6.0, 0.0),
+        (12.0, 0.0),
+        (12.0, 6.0),
+        (6.0, 6.0),
+        (9.0, 0.0),
+        (12.0, 3.0),
+        (9.0, 6.0),
+        (6.0, 3.0),
+    ]
+    .map(|(x, y)| (DVec2::new(x, y), HandleStyle::Active));
     assert_eq!(plan_handles(&mut h), corners.to_vec());
 
     click_with(&mut h, DVec2::new(2.0, 3.0), Modifiers::SHIFT);
     let handles = plan_handles(&mut h);
-    assert_eq!(handles.len(), 6, "{handles:?}");
+    assert_eq!(handles.len(), 13, "{handles:?}");
     for (p, style) in handles {
         let expected = if p.x < 5.0 {
             HandleStyle::Ghosted
@@ -388,6 +409,71 @@ fn handles_of_a_mixed_selection_follow_each_elements_lock() {
         };
         assert_eq!(style, expected, "{p}");
     }
+}
+
+/// The handle the active plan highlights under the cursor: its element,
+/// class and plan point.
+fn hovered_handle(h: &mut App) -> Option<(ElementId, PartClass, DVec2)> {
+    let ws = h.state_mut().workspace();
+    let state = &ws.plan_views[&ws.active_storey];
+    state
+        .hovered_handle
+        .map(|handle| (handle.element, handle.class, handle.at))
+}
+
+/// Moves the pointer to `offset` screen points from the plan point `p`.
+fn hover_off(h: &mut App, p: DVec2, offset: egui::Vec2) {
+    let pos = screen(h, p) + offset;
+    h.hover_at(pos);
+    h.run_steps(2);
+}
+
+/// EDT-008, EDT-009, Appendix D.1: hovering a handle of a selected element
+/// highlights it within the 8 pixel snap radius: the slab's corner as a
+/// node, the middle of its edge as an edge, also where the end of the
+/// unselected wall across it lies; 12 pixels off, nothing. With the free
+/// wall selected too, its end is a wall end and its face's middle a wall
+/// face; the unselected locked wall shows no handle to hover.
+#[test]
+fn hovering_a_handle_highlights_it() {
+    let (mut h, ids) = open("handles-hover");
+    assert!(hovered_handle(&mut h).is_none());
+    click(&mut h, DVec2::new(12.0, 1.5));
+    assert_eq!(selection(&mut h), [ids.slab]);
+
+    hover_off(&mut h, DVec2::new(12.0, 0.0), egui::vec2(3.0, -4.0));
+    assert_eq!(
+        hovered_handle(&mut h),
+        Some((ids.slab, PartClass::Node, DVec2::new(12.0, 0.0)))
+    );
+    hover_off(&mut h, DVec2::new(9.0, 0.0), egui::vec2(5.0, 0.0));
+    assert_eq!(
+        hovered_handle(&mut h),
+        Some((ids.slab, PartClass::Edge, DVec2::new(9.0, 0.0)))
+    );
+    hover_off(&mut h, DVec2::new(9.0, 0.0), egui::vec2(12.0, 0.0));
+    assert!(hovered_handle(&mut h).is_none(), "beyond the snap radius");
+    hover_off(&mut h, DVec2::new(12.0, 3.0), egui::Vec2::ZERO);
+    assert_eq!(
+        hovered_handle(&mut h),
+        Some((ids.slab, PartClass::Edge, DVec2::new(12.0, 3.0))),
+        "the slab's edge, not the unselected wall's end"
+    );
+
+    click_with(&mut h, DVec2::new(1.0, 0.0), Modifiers::SHIFT);
+    assert_eq!(selection(&mut h), sorted(vec![ids.free, ids.slab]));
+    hover_off(&mut h, DVec2::new(4.0, 0.0), egui::vec2(-2.0, 2.0));
+    assert_eq!(
+        hovered_handle(&mut h),
+        Some((ids.free, PartClass::WallEnd, DVec2::new(4.0, 0.0)))
+    );
+    hover_off(&mut h, DVec2::new(2.0, 0.15), egui::Vec2::ZERO);
+    assert_eq!(
+        hovered_handle(&mut h).map(|(id, class, _)| (id, class)),
+        Some((ids.free, PartClass::WallFace))
+    );
+    hover_off(&mut h, DVec2::new(4.0, 3.0), egui::Vec2::ZERO);
+    assert!(hovered_handle(&mut h).is_none(), "the unselected wall's end");
 }
 
 /// ELM-013: a 3D view draws the handles of the selected wall at its ends on

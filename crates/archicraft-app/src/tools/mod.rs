@@ -12,10 +12,12 @@
 //! second click for its rotation (COL-002). The selection region tool draws
 //! the persistent selection region (SEL-005) through the plan view's area
 //! input and takes no points; moving the region takes two points
-//! (`MoveRegionTool`).
+//! (`MoveRegionTool`). The handles of the selected elements and their hit
+//! test are in [`handles`] (EDT-008, EDT-009).
 
 mod column;
 mod contour;
+pub mod handles;
 mod measure;
 mod region;
 mod slab;

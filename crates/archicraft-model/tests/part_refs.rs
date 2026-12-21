@@ -12,8 +12,8 @@ use archicraft_model::kinds::{Dummy, Kind, KindPart, KindTag, NoPart, SkinBand};
 use archicraft_model::message::ALL_KEYS;
 use archicraft_model::template::default_metric_project;
 use archicraft_model::{
-    Arg, Command, Element, ElementId, ElementKind, History, MODEL_TOLERANCE, Message, PartRef, Project, ReferenceLine,
-    SelItem, Selection, Space, WallPart, WallSide, samples,
+    Arg, Command, Element, ElementId, ElementKind, History, MODEL_TOLERANCE, Message, PartClass, PartRef, Project,
+    ReferenceLine, SelItem, Selection, Space, WallPart, WallSide, samples,
 };
 use common::{ground, wall};
 
@@ -496,4 +496,78 @@ fn retain_valid_drops_deleted_elements_and_stale_parts() {
     selection.retain_valid(&p);
     assert!(selection.is_empty());
     assert_eq!(selection.edit_mode(), None, "the edited element is gone");
+}
+
+/// EDT-008, EDT-009: the handle class of a part comes from its kind
+/// (`Kind::part_class`), so the app draws and hit-tests handles without
+/// naming a kind's parts: every node and edge of a slab's outline and holes
+/// is a node or an edge, a whole ring has no handle; a wall's ends are wall
+/// ends, its faces wall faces and its reference line its body, while its
+/// skins have no handle; the test kind's own parts have none, and a part an
+/// element does not have has no class.
+#[test]
+fn the_handle_class_of_a_part_comes_from_its_kind() {
+    let p = default_metric_project();
+    let slab = slab_with_hole(&p).kind;
+    for part in slab.part_refs() {
+        let expected = match part {
+            PartRef::Node { .. } => PartClass::Node,
+            PartRef::Edge { .. } => PartClass::Edge,
+            _ => panic!("{part:?}"),
+        };
+        assert_eq!(slab.part_class(&part), Some(expected), "{part:?}");
+    }
+    assert_eq!(slab.part_class(&node(1, 3)), Some(PartClass::Node), "a hole's node");
+    assert_eq!(slab.part_class(&edge(1, 2)), Some(PartClass::Edge), "a hole's edge");
+    assert_eq!(slab.part_class(&PartRef::Ring { ring: 1 }), None);
+    assert_eq!(slab.part_class(&node(2, 0)), None, "no second hole");
+    assert_eq!(slab.part_class(&face(WallSide::Exterior)), None, "a wall's part");
+
+    let w = wall(&p, (0.0, 0.0), (4.0, 0.0)).kind;
+    let classes: Vec<Option<PartClass>> = w.part_refs().iter().map(|part| w.part_class(part)).collect();
+    assert_eq!(
+        classes,
+        [
+            Some(PartClass::WallEnd),
+            Some(PartClass::WallEnd),
+            Some(PartClass::WallBody),
+            Some(PartClass::WallFace),
+            Some(PartClass::WallFace),
+            None,
+        ]
+    );
+    assert_eq!(w.part_class(&node(0, 2)), None);
+
+    let dummy = ElementKind::from(Dummy {
+        parts: true,
+        ..Dummy::without_material(DVec2::ZERO, DVec2::ONE)
+    });
+    assert!(!dummy.part_refs().is_empty());
+    assert!(dummy.part_refs().iter().all(|part| dummy.part_class(part).is_none()));
+}
+
+/// EDT-009: a part's handle precedence follows INP-009's node-before-edge
+/// rule: node, wall end, edge, wall face, wall body.
+#[test]
+fn part_classes_are_ordered_by_hit_precedence() {
+    let mut classes = vec![
+        PartClass::WallBody,
+        PartClass::Edge,
+        PartClass::WallFace,
+        PartClass::WallEnd,
+        PartClass::Node,
+    ];
+    classes.sort();
+    assert_eq!(
+        classes,
+        [
+            PartClass::Node,
+            PartClass::WallEnd,
+            PartClass::Edge,
+            PartClass::WallFace,
+            PartClass::WallBody
+        ]
+    );
+    assert!(PartClass::Node.is_node() && PartClass::WallEnd.is_node());
+    assert!(!PartClass::Edge.is_node() && !PartClass::WallFace.is_node() && !PartClass::WallBody.is_node());
 }

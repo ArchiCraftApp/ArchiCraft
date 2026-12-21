@@ -8,11 +8,12 @@ use eframe::egui_wgpu;
 use egui::{Align2, Color32, CursorIcon, Event, FontId, PointerButton, Pos2, Rect, Sense, Ui};
 
 use super::camera::{Camera3d, MAX_DISTANCE, MIN_DISTANCE};
-use super::handles::{Handle, handle_shapes, selection_handles};
+use super::handles::handle_shapes;
 use super::plan::{modifiers, transfer_cursor, transfer_glyph, transfer_tooltip};
 use super::render3d::{DisplayMode, Renderer3d, SELECTION_COLOR, Viewport, build_scene};
 use super::transfer;
 use crate::commands::view_keys;
+use crate::tools::handles::{Handle, selection_handles};
 use crate::workspace::{Consumer, Pane, Request, SceneKey, Workspace};
 
 #[derive(Debug)]
@@ -158,8 +159,8 @@ pub fn pick(
 }
 
 /// The handles of the selected elements the 3D view `pane` shows (ELM-013,
-/// SEL-008) and their screen points in `rect` through `camera`: each node
-/// anchor at the element's base, the bottom of its body, or its storey's
+/// SEL-008) and their screen points in `rect` through `camera`: the node
+/// handles only (nodes and wall ends), each at the element's base, the bottom of its body, or its storey's
 /// elevation for an element without one. Handles behind the eye are left
 /// out.
 pub fn handles_on_screen(
@@ -183,6 +184,7 @@ pub fn handles_on_screen(
     };
     selection_handles(project, shown)
         .into_iter()
+        .filter(|handle| handle.class.is_node())
         .filter_map(|handle| {
             let at = camera.to_screen(rect, handle.at.extend(base(handle.element)?))?;
             Some((handle, at))

@@ -25,7 +25,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::message::Message;
-use crate::selection::PartRef;
+use crate::selection::{PartClass, PartRef};
 
 mod boolean;
 mod edit;
@@ -450,6 +450,14 @@ impl<E: EdgeData> Outline<E> {
         } else {
             message.count("hole", usize::from(ring))
         })
+    }
+
+    /// The handle class of a node or an edge of any ring, the outline's or
+    /// a hole's (EDT-008, SLB-003): holes are edited like the outline. A
+    /// whole ring has no handle.
+    pub fn part_class(&self, part: &PartRef) -> Option<PartClass> {
+        let (_, _, _, is_node) = self.ring_part(part)?;
+        Some(if is_node { PartClass::Node } else { PartClass::Edge })
     }
 
     /// A node's point, the middle of an edge, or a point inside a ring.

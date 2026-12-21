@@ -12,7 +12,7 @@ use crate::ids::{MaterialId, StoreyId};
 use crate::message::Message;
 use crate::outline::{ReshapeError, ReshapeOp};
 use crate::project::{DefaultsSlot, Project};
-use crate::selection::PartRef;
+use crate::selection::{PartClass, PartRef};
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
 use crate::transform::{Transform, TransformContext, TransformError, TransformNote, TransformSupport, Transformed};
@@ -579,6 +579,18 @@ impl Kind for Wall {
             PartRef::Kind(KindPart::Wall(WallPart::Skin { index })) if index < self.skin_count() => {
                 Some(Message::new("model-part-skin").count("index", usize::from(index) + 1))
             }
+            _ => None,
+        }
+    }
+
+    /// The ends are wall ends, moved like outline nodes (NFR-USE-002); the
+    /// faces are wall faces and the reference line is the wall's body
+    /// (WAL-033). Skins have no handle.
+    fn part_class(&self, part: &PartRef) -> Option<PartClass> {
+        match *part {
+            START | END => Some(PartClass::WallEnd),
+            REFERENCE_LINE => Some(PartClass::WallBody),
+            PartRef::Kind(KindPart::Wall(WallPart::Face { .. })) => Some(PartClass::WallFace),
             _ => None,
         }
     }
