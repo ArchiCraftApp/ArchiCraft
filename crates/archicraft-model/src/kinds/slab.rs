@@ -10,7 +10,7 @@ use crate::ids::{MaterialId, StoreyId};
 use crate::message::Message;
 use crate::outline::{Outline, ReshapeError, ReshapeOp};
 use crate::project::{DefaultsSlot, Project, RepairThresholds};
-use crate::selection::PartRef;
+use crate::selection::{PartClass, PartRef};
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
 use crate::transform::{Transform, TransformContext, TransformError, TransformNote, TransformSupport, Transformed};
@@ -281,6 +281,11 @@ impl Kind for Slab {
 
     fn part_label(&self, part: &PartRef) -> Option<Message> {
         self.outline.part_label(part)
+    }
+
+    /// Nodes and edges of the outline and the holes alike (SLB-003).
+    fn part_class(&self, part: &PartRef) -> Option<PartClass> {
+        self.outline.part_class(part)
     }
 
     fn part_anchor(&self, part: &PartRef) -> Option<DVec2> {

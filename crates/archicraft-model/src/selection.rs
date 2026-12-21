@@ -60,6 +60,38 @@ impl From<KindPart> for PartRef {
     }
 }
 
+/// How a part is handled in a view (EDT-008, EDT-009): the class of its
+/// handle, which decides the commands of its edit palette and the order in
+/// which overlapping handles are hit. A UI classification over the
+/// [`PartRef`] addressing, given by each kind
+/// ([`Kind::part_class`](crate::kinds::Kind::part_class)), so that views
+/// handle parts without naming a kind's own part type.
+///
+/// The variants are ordered by hit precedence, following the node-before-edge
+/// rule of INP-009: a node before a wall end before an edge before a wall
+/// face before a wall's body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PartClass {
+    /// A node of an outline ring, the outline's or a hole's.
+    Node,
+    /// An end of a wall's reference line, moved like an outline node.
+    WallEnd,
+    /// An edge of an outline ring, the outline's or a hole's.
+    Edge,
+    /// A face of a wall, which sets its thickness.
+    WallFace,
+    /// A wall's reference line, which offsets the whole wall.
+    WallBody,
+}
+
+impl PartClass {
+    /// Whether the part is a point, a node or a wall end, whose handle
+    /// stands where the part is (ELM-013).
+    pub fn is_node(self) -> bool {
+        matches!(self, PartClass::Node | PartClass::WallEnd)
+    }
+}
+
 /// One item of a selection: a whole element (`part` is `None`) or one part
 /// of it (SEL-008).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

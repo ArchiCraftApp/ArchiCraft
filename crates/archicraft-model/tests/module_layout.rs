@@ -447,3 +447,59 @@ fn the_scan_for_kind_names_skips_comments_and_longer_words() {
         assert!(!names_a_kind(line), "{line}");
     }
 }
+
+/// Whether `line` names a kind's own part type in code: `WallPart`,
+/// `SlabPart` or `DummyPart` as a whole word, outside comments.
+fn names_a_kind_part_type(line: &str) -> bool {
+    code_of(line)
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| ["WallPart", "SlabPart", "DummyPart"].contains(&word))
+}
+
+/// EDT-008, EDT-009, NFR-USE-002: the app draws, hit-tests and classifies
+/// part handles through the kind hooks (`Kind::part_class`,
+/// `Kind::part_anchor`): outside `#[cfg(test)]` items no source of
+/// `crates/archicraft-app/src` names a kind's own part type, so every
+/// polygon-based kind gets the same handles and a new kind adds its parts
+/// without touching the app.
+#[test]
+fn the_app_names_no_kind_part_type() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates folder")
+        .join("archicraft-app")
+        .join("src");
+    let mut files = Vec::new();
+    rust_files(&root, &root, &mut files);
+    assert!(files.iter().any(|f| f == "views/plan.rs"), "{files:?}");
+    for file in &files {
+        let path = root.join(file);
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let code = without_test_items(&text);
+        for (n, line) in code.lines().enumerate() {
+            assert!(!names_a_kind_part_type(line), "{file}:{}: {line:?}", n + 1);
+        }
+    }
+}
+
+/// The scan for kind part types finds them in code, not in comments or
+/// inside longer names.
+#[test]
+fn the_scan_for_kind_part_types_skips_comments_and_longer_names() {
+    for line in [
+        "use archicraft_model::WallPart;",
+        "PartRef::Kind(SlabPart::X.into())",
+        "x: DummyPart",
+    ] {
+        assert!(names_a_kind_part_type(line), "{line}");
+    }
+    for line in [
+        "/// WallPart::Face",
+        "let a = 1; // DummyPart",
+        "WallParts",
+        "MyWallPart",
+        "PartClass::WallEnd",
+    ] {
+        assert!(!names_a_kind_part_type(line), "{line}");
+    }
+}

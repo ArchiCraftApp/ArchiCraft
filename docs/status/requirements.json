@@ -1477,7 +1477,7 @@
       "status": "partial",
       "remaining_effort": "M",
       "evidence": "",
-      "gap": "Model side exists: ReshapeOp::MoveNode and ReshapeOp::MoveEdge (stretching with the neighbouring edges keeping their directions, or translating the edge) are undoable commands through Command::Reshape (crates/archicraft-model/src/command.rs, tests in crates/archicraft-model/tests/reshape.rs). Missing: handles, dragging of nodes or edges and numeric input during a stretch; the plan view handles only click/area selection (crates/archicraft-app/src/views/plan.rs).",
+      "gap": "Model side exists: ReshapeOp::MoveNode and ReshapeOp::MoveEdge (stretching with the neighbouring edges keeping their directions, or translating the edge) are undoable commands through Command::Reshape (crates/archicraft-model/src/command.rs, tests in crates/archicraft-model/tests/reshape.rs). Handles exist: a selected element shows a handle on every part a kind classifies (Kind::part_class, PartClass in crates/archicraft-model/src/selection.rs): the nodes and edge midpoints of a slab's outline and holes, a wall's ends, face midpoints and reference-line midpoint; the part hit test within the snap radius with the precedence node > wall end > edge > face > body is handles::hit, the plan view highlights the hovered handle (crates/archicraft-app/src/tools/handles.rs, crates/archicraft-app/src/views/plan.rs; tests in tools/handles.rs and tests/plan_picking.rs, archicraft-yaln.1). Missing: dragging of nodes or edges and numeric input during a stretch (archicraft-yaln.3); the plan view does not yet act on a handle click (palette: archicraft-yaln.2).",
       "depends_on": []
     },
     {
@@ -1771,7 +1771,7 @@
       "status": "partial",
       "remaining_effort": "S",
       "evidence": "",
-      "gap": "The handles clause is done: selected walls and slabs show a handle at every node in plan and 3D views, filled while editable and hollow, dashed and faded while the element or its layer is locked, and the properties strip names the locked element or the locked layer (selection_handles, crates/archicraft-app/src/views/handles.rs; tests/plan_picking.rs). The hover clause is done in plan views: the hover label tells whether the element, its layer (by name) or both cause the lock, from Project::lock_cause (hover_label, crates/archicraft-app/src/views/plan.rs; tests/plan_picking.rs); 3D views show no hover label. Rejecting moves, deletion and parameter changes of locked elements works (plan_update_elements, crates/archicraft-model/src/command.rs).",
+      "gap": "The handles clause is done: selected walls and slabs show a handle at every node in plan and 3D views, filled while editable and hollow, dashed and faded while the element or its layer is locked, and the properties strip names the locked element or the locked layer (selection_handles, crates/archicraft-app/src/tools/handles.rs, drawn by crates/archicraft-app/src/views/handles.rs; tests/plan_picking.rs). The hover clause is done in plan views: the hover label tells whether the element, its layer (by name) or both cause the lock, from Project::lock_cause (hover_label, crates/archicraft-app/src/views/plan.rs; tests/plan_picking.rs); 3D views show no hover label. Rejecting moves, deletion and parameter changes of locked elements works (plan_update_elements, crates/archicraft-model/src/command.rs).",
       "depends_on": []
     },
     {

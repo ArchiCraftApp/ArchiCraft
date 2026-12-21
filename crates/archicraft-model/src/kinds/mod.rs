@@ -53,7 +53,7 @@ use crate::message::Message;
 use crate::outline::{Outline, ReshapeError, ReshapeOp};
 use crate::profile::ProfileUsage;
 use crate::project::{DefaultsSlot, RepairThresholds};
-use crate::selection::PartRef;
+use crate::selection::{PartClass, PartRef};
 use crate::storey::StoreyList;
 use crate::template::TemplateContext;
 use crate::transform::{Transform, TransformClass, TransformContext, TransformError, TransformSupport, Transformed};
@@ -389,6 +389,14 @@ pub trait Kind: Sized {
     /// without the first point repeated, for an area such as a skin; `None`
     /// for a part the element does not have.
     fn part_outline(&self, _part: &PartRef) -> Option<Vec<DVec2>> {
+        None
+    }
+
+    /// The class of the part's handle (EDT-008, EDT-009): a node or an edge
+    /// of an outline ring, a wall's end, face or reference line; `None` for
+    /// a part without a handle, such as a skin or a whole ring, and for a
+    /// part the element does not have. The default has no handles.
+    fn part_class(&self, _part: &PartRef) -> Option<PartClass> {
         None
     }
 
@@ -821,6 +829,17 @@ macro_rules! kinds {
                 }
                 match self {
                     $($(#[$meta])* ElementKind::$Payload(k) => k.part_outline(part),)+
+                }
+            }
+
+            /// See [`Kind::part_class`]; `None` for a part that does not
+            /// pass [`ElementKind::validate_part`].
+            pub fn part_class(&self, part: &PartRef) -> Option<PartClass> {
+                if !self.validate_part(part) {
+                    return None;
+                }
+                match self {
+                    $($(#[$meta])* ElementKind::$Payload(k) => k.part_class(part),)+
                 }
             }
 
