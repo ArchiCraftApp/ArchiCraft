@@ -14,6 +14,7 @@ use crate::document::Document;
 use crate::input::{Frame2d, InputConsumer, PointInput, SnapIndex};
 use crate::persistence::prefs::Preferences;
 use crate::region::SelectionRegion;
+use crate::tools::palette::ReshapeState;
 use crate::tools::{MoveRegionTool, TextEditor, ToolKind, ToolState, UserOriginTool};
 use crate::tr;
 use crate::views::filter::{AcceptAll, ViewFilter};
@@ -153,6 +154,8 @@ pub struct Workspace {
     /// all takes only what lies in it (SEL-004). Workspace state in model
     /// coordinates, neither saved nor an undo step.
     pub selection_region: Option<SelectionRegion>,
+    /// The edit palette open on a handle of the selection (EDT-008).
+    pub reshape: ReshapeState,
     /// The elements in the selection region, kept with the region and the
     /// model revision they were found for, so that they are found again
     /// only when either changes (SEL-005).
@@ -209,6 +212,7 @@ impl Workspace {
             input: PointInput::default(),
             selection: Selection::new(),
             selection_region: None,
+            reshape: ReshapeState::default(),
             region_members: None,
             view_filters: HashMap::new(),
             groups_suspended: false,
@@ -240,6 +244,7 @@ impl Workspace {
         self.frames = InputFrames::default();
         self.selection = Selection::new();
         self.selection_region = None;
+        self.reshape = ReshapeState::default();
         self.region_members = None;
         self.view_filters.clear();
         self.hover = None;
@@ -282,6 +287,8 @@ impl Workspace {
         }
         self.tool.select(kind);
         self.input = PointInput::default();
+        // The edit palette belongs to the Select tool's clicks (EDT-008).
+        self.reshape.palette = None;
     }
 
     /// Ends an open wall chain, creating its walls as one undo step

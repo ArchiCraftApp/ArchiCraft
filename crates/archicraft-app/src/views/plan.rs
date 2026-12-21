@@ -36,6 +36,7 @@ use crate::input::{
 };
 use crate::region::SelectionRegion;
 use crate::tools::handles::{self, Handle, selection_handles};
+use crate::tools::palette::{self as edit_palette, Palette as EditPalette};
 use crate::tools::{TextEditor, ToolKind, ToolState};
 use crate::tr;
 use crate::workspace::{Consumer, InputFrames, Pane, Request, Workspace};
@@ -1401,7 +1402,12 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         ws.hover = None;
     }
 
+    // The edit palette of a handle (EDT-008) takes its keys before the
+    // view: Esc closes it rather than clearing the selection.
+    edit_palette::close_if_stale(ws);
+    let mut edit_command = None;
     if active && !ui.ctx().text_edit_focused() {
+        edit_command = edit_palette::keys(ui, ws, storey);
         handle_keys(ui, ws, &mut state, input.as_ref(), cursor_world);
     }
     // Contour detection (INP-018) picks from the cached graph of the plan
@@ -1447,6 +1453,23 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     if !ui.input(|i| i.pointer.primary_down()) {
         state.editor_press = false;
     }
+    // A press in the view closes the edit palette; a click on a handle of
+    // the selection opens the palette of its part instead of picking, unless
+    // Shift or Cmd adds to the selection or selects while drawing (EDT-008).
+    if response.clicked_by(PointerButton::Primary) || response.drag_started_by(PointerButton::Primary) {
+        ws.reshape.palette = None;
+    }
+    let clicked_handle = cursor_world
+        .filter(|_| {
+            response.clicked_by(PointerButton::Primary)
+                && selecting
+                && !region_tool
+                && !swallowed
+                && !area_clicks
+                && !mods.shift
+                && !mods.command
+        })
+        .and_then(|world| handles::hit(&state.last_handles, world, tolerance.node).copied());
     // Where the area selection takes a click (SEL-003): while it waits for
     // clicks, or, with the polygon, on empty space, which starts it, so that
     // clicks on elements still select them.
@@ -1454,6 +1477,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         response.clicked_by(PointerButton::Primary)
             && selecting
             && !swallowed
+            && clicked_handle.is_none()
             && (area_clicks
                 || (state.area.is_none() && ws.prefs.area_shape == AreaShape::Polygon && ws.hover.is_none()))
     });
@@ -1472,6 +1496,9 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         if !response.double_clicked_by(PointerButton::Primary) {
             transfer::click(ws, mode, ws.hover);
         }
+        state.last_hit = None;
+    } else if let Some(handle) = clicked_handle {
+        ws.reshape.palette = EditPalette::open(ws, storey, handle);
         state.last_hit = None;
     } else if clicked
         && selecting
@@ -1691,6 +1718,16 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
         .and_then(|world| handles::hit(&state.last_handles, world, tolerance.node).copied());
     if let Some(handle) = &state.hovered_handle {
         painter.extend(hover_shapes(camera.to_screen(rect, handle.at), palette.hover));
+    }
+    // The edit palette beside its handle (EDT-008); a command run from it
+    // gives the keys back to the view (INP-003).
+    if let Some(open) = ws.reshape.palette.as_ref().filter(|p| p.storey == storey) {
+        let anchor = camera.to_screen(rect, open.handle.at);
+        edit_command = edit_palette::show(ui, open, anchor).or(edit_command);
+    }
+    if let Some(command) = edit_command {
+        edit_palette::run(ws, command);
+        response.request_focus();
     }
     state.measure = draw_measurement(&painter, rect, &camera, ws, storey, &palette);
     let dragged_by = state

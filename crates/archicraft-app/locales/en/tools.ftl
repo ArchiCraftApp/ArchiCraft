@@ -140,3 +140,33 @@ prompt-column-key-polar = switches polar and Cartesian
 prompt-column-key-angle = types the angle
 prompt-column-key-constrain = constrains angles
 prompt-column-key-cancel = drops the position
+
+## The contextual edit palette of part handles (EDT-008), as tool-palette-*:
+## its entries, the tooltips of entries whose tool arrives later, naming it,
+## and the status line message of the curved-geometry stubs. tool-palette
+## names the palette for screen readers.
+
+tool-palette = Edit palette
+tool-palette-move-node = Move node
+tool-palette-insert-node = Insert node
+tool-palette-delete-node = Delete node
+tool-palette-chamfer-corner = Chamfer corner
+tool-palette-fillet-corner = Fillet corner
+tool-palette-move-edge = Move edge
+tool-palette-offset-edge = Offset edge
+tool-palette-offset-all-edges = Offset all edges
+tool-palette-curve-edge = Curve edge
+tool-palette-straighten-edge = Straighten edge
+tool-palette-move-endpoint = Move endpoint
+tool-palette-change-thickness = Change thickness
+tool-palette-offset-wall = Offset wall
+tool-palette-move = Move
+tool-palette-rotate = Rotate
+tool-palette-mirror = Mirror
+tool-palette-elevate = Elevate
+tool-palette-later-reshape-tool = Arrives with the reshape tool (archicraft-yaln.3).
+tool-palette-later-reshape-commands = Arrives with the reshape commands (archicraft-6os3).
+tool-palette-later-wall-editing = Arrives with wall editing (archicraft-az5p).
+tool-palette-later-transform-tool = Arrives with the transform tool (archicraft-aw2o).
+tool-palette-edge-straight = The edge is straight already.
+tool-palette-curved-geometry = Curved edges and fillets arrive with curved geometry.
