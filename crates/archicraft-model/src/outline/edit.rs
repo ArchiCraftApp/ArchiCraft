@@ -26,7 +26,8 @@ use geo::algorithm::buffer::{Buffer, BufferStyle, LineJoin};
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
 
-use super::{Edge, EdgeData, EdgeShape, NodeIndex, Outline, Ring, RingIndex, Vertex};
+use super::{Edge, EdgeData, EdgeShape, NodeIndex, OUTER_RING, Outline, Ring, RingIndex, Vertex};
+use crate::kinds::KindTag;
 use crate::message::Message;
 use crate::selection::PartRef;
 use crate::tolerance::{coincident, is_parallel};
@@ -38,10 +39,10 @@ use crate::validate::{MIN_EDGE_LENGTH, check_point, clean_ring, validate_ring};
 const BUFFER_MITRE_MIN_ANGLE: f64 = 0.01 * std::f64::consts::PI;
 
 /// An edit of a node, an edge or a ring of an outline (EDT-008, EDT-009,
-/// EDT-010), or of a part a kind has beside them, such as a wall's face or
-/// reference line (WAL-033), as a reshape command carries it. Serialisable
-/// for the command journal.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// EDT-010, EDT-015, SLB-003), or of a part a kind has beside them, such
+/// as a wall's face or reference line (WAL-033), as a reshape command
+/// carries it. Serialisable for the command journal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ReshapeOp {
     /// Moves a node to `to` ([`Outline::move_node`]).
     MoveNode { to: DVec2 },
@@ -77,6 +78,17 @@ pub enum ReshapeOp {
     /// walls joined to it at its ends or standing on it follow onto the new
     /// line; outlines do not take it.
     OffsetWall { distance: f64, keep_joined: bool },
+    /// Adds the drawn `polygon` to the outline ([`Outline::union`]).
+    Union { polygon: Vec<DVec2> },
+    /// Subtracts the drawn `polygon` from the outline
+    /// ([`Outline::difference`]).
+    Difference { polygon: Vec<DVec2> },
+    /// Adds the drawn `polygon` as a hole ([`Outline::add_hole`]): a
+    /// difference strictly inside the outline, kept as its own operation
+    /// so that the intent stays explicit in the journal.
+    AddHole { polygon: Vec<DVec2> },
+    /// Removes a hole ([`Outline::delete_hole`]).
+    DeleteHole,
 }
 
 impl ReshapeOp {
@@ -95,6 +107,10 @@ impl ReshapeOp {
             ReshapeOp::Straighten => "model-label-straighten-edge",
             ReshapeOp::MoveFace { .. } => "model-label-move-face",
             ReshapeOp::OffsetWall { .. } => "model-label-offset-wall",
+            ReshapeOp::Union { .. } => "model-label-union",
+            ReshapeOp::Difference { .. } => "model-label-difference",
+            ReshapeOp::AddHole { .. } => "model-label-add-hole",
+            ReshapeOp::DeleteHole => "model-label-delete-hole",
         }
     }
 }
@@ -123,7 +139,24 @@ impl ReshapeError {
             }
         }
     }
+
+    /// The error with the element's kind as the argument `kind` of the
+    /// [`ReshapeError::Invalid`] messages that name it, such as "Delete the
+    /// slab instead." (EDT-015); every other error is returned as it is. A
+    /// kind hook calls it, since the outline does not know whose it is.
+    pub fn with_kind(self, kind: KindTag) -> Self {
+        match self {
+            ReshapeError::Invalid(message) if NAMES_KIND.contains(&message.key()) => {
+                ReshapeError::Invalid(message.kind("kind", kind))
+            }
+            other => other,
+        }
+    }
 }
+
+/// The keys of the outline errors whose text names the element's kind
+/// ([`ReshapeError::with_kind`]).
+const NAMES_KIND: [&str; 2] = ["model-error-difference-split", "model-error-difference-everything"];
 
 fn ring_missing() -> ReshapeError {
     ReshapeError::NotFound(Message::new("model-error-ring-missing"))
@@ -153,7 +186,7 @@ fn check_target(point: DVec2) -> Result<(), ReshapeError> {
     check_point(point).map_err(ReshapeError::Invalid)
 }
 
-fn node_index(i: usize) -> NodeIndex {
+pub(super) fn node_index(i: usize) -> NodeIndex {
     NodeIndex::try_from(i).unwrap_or(NodeIndex::MAX)
 }
 
@@ -466,16 +499,22 @@ impl<E: EdgeData> Outline<E> {
     /// [`ReshapeOp::InsertNode`], [`ReshapeOp::MoveEdge`],
     /// [`ReshapeOp::OffsetEdge`], [`ReshapeOp::OffsetAll`] (of its ring),
     /// [`ReshapeOp::CurveEdge`] and [`ReshapeOp::Straighten`]; a whole ring
-    /// [`ReshapeOp::OffsetAll`]. Every other pairing is refused.
+    /// [`ReshapeOp::OffsetAll`]; the outer ring as a whole the polygon
+    /// operations [`ReshapeOp::Union`], [`ReshapeOp::Difference`] and
+    /// [`ReshapeOp::AddHole`] (EDT-015, SLB-003), which act on all rings;
+    /// a hole as a whole [`ReshapeOp::DeleteHole`]. Every other pairing is
+    /// refused.
     ///
     /// Returns the part to select afterwards: the moved node or edge, the
     /// inserted node, the chamfer's edge, the offset ring; `None` after a
     /// node is deleted or all edges are offset from one of them, which may
-    /// renumber the ring. Curved edges arrive with arc geometry, so
+    /// renumber the ring, and after a hole is deleted. After a union or a
+    /// difference it is the outer ring, after [`ReshapeOp::AddHole`] the new
+    /// hole. Curved edges arrive with arc geometry, so
     /// [`ReshapeOp::CurveEdge`] is refused, and [`ReshapeOp::Straighten`]
     /// leaves the straight edges of today as they are.
     pub fn reshape(&mut self, part: &PartRef, op: &ReshapeOp) -> Result<Option<PartRef>, ReshapeError> {
-        match (*part, *op) {
+        match (*part, op.clone()) {
             (PartRef::Node { ring, index }, ReshapeOp::MoveNode { to }) => self.move_node(ring, index, to).map(Some),
             (PartRef::Node { ring, index }, ReshapeOp::DeleteNode) => self.delete_node(ring, index).map(|()| None),
             (PartRef::Node { ring, index }, ReshapeOp::Chamfer { distance }) => {
@@ -507,6 +546,16 @@ impl<E: EdgeData> Outline<E> {
                 r.vertices[i].next.shape = EdgeShape::Line;
                 Ok(Some(*part))
             }
+            (PartRef::Ring { ring: OUTER_RING }, ReshapeOp::Union { polygon }) => {
+                self.union(&polygon).map(|()| Some(*part))
+            }
+            (PartRef::Ring { ring: OUTER_RING }, ReshapeOp::Difference { polygon }) => {
+                self.difference(&polygon).map(|()| Some(*part))
+            }
+            (PartRef::Ring { ring: OUTER_RING }, ReshapeOp::AddHole { polygon }) => {
+                self.add_hole(&polygon).map(|ring| Some(PartRef::Ring { ring }))
+            }
+            (PartRef::Ring { ring }, ReshapeOp::DeleteHole) => self.delete_hole(ring).map(|()| None),
             _ => Err(ReshapeError::Invalid(Message::new("model-error-reshape-part"))),
         }
     }
@@ -546,7 +595,9 @@ impl<E: EdgeData> Outline<E> {
     /// edges meet as their moved lines do; [`ReshapeOp::OffsetAll`] offsets
     /// each ring once, however many of its parts are given; a translating
     /// [`ReshapeOp::MoveEdge`] moves every node of the given edges once,
-    /// so that two edges sharing a node move it by the drag, not twice; the
+    /// so that two edges sharing a node move it by the drag, not twice;
+    /// [`ReshapeOp::DeleteHole`] removes the holes from the highest ring
+    /// down, so that each is the hole it addressed; the
     /// other operations apply part by part from the highest ring and index
     /// down, so that a node they insert or remove does not renumber a part
     /// still to come. A part given twice is applied once.
@@ -555,6 +606,15 @@ impl<E: EdgeData> Outline<E> {
             self.clone().reshape(part, op)?;
         }
         match *op {
+            ReshapeOp::DeleteHole => {
+                let mut rings: Vec<RingIndex> = parts.iter().filter_map(ring_of).collect();
+                rings.sort_unstable_by(|a, b| b.cmp(a));
+                rings.dedup();
+                for ring in rings {
+                    self.delete_hole(ring)?;
+                }
+                Ok(vec![None; parts.len()])
+            }
             ReshapeOp::OffsetAll { distance } => {
                 let mut done: Vec<RingIndex> = Vec::new();
                 for ring in parts.iter().filter_map(ring_of) {
@@ -1169,6 +1229,16 @@ mod tests {
                 through: DVec2::new(6.0, 9.0 + third),
             },
             ReshapeOp::Straighten,
+            ReshapeOp::Union {
+                polygon: vec![DVec2::new(third, 0.1 + 0.2), DVec2::new(1e5 - third, 0.0), DVec2::ONE],
+            },
+            ReshapeOp::Difference {
+                polygon: vec![DVec2::ZERO, DVec2::new(third, 0.0), DVec2::new(0.0, 0.7)],
+            },
+            ReshapeOp::AddHole {
+                polygon: vec![DVec2::ONE, DVec2::new(2.0, 1.0), DVec2::new(1.5, 2.0 + third)],
+            },
+            ReshapeOp::DeleteHole,
         ];
         for op in ops {
             let json = serde_json::to_string(&op).expect("serialises");

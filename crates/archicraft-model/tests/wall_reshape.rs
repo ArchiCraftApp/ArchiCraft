@@ -314,7 +314,7 @@ fn wall_operations_take_only_their_parts() {
         (START, ReshapeOp::DeleteNode),
         (REFERENCE_LINE, ReshapeOp::OffsetEdge { distance: 0.5 }),
     ] {
-        let error = refused(&mut project, reshape(w, part, op));
+        let error = refused(&mut project, reshape(w, part, op.clone()));
         assert_eq!(reason(error).key(), "model-error-reshape-part", "{part:?} {op:?}");
     }
     for missing in [PartRef::Node { ring: 0, index: 2 }, PartRef::Edge { ring: 0, index: 1 }] {
@@ -339,7 +339,7 @@ fn wall_operations_take_only_their_parts() {
             keep_joined: true,
         },
     ] {
-        let error = refused(&mut project, reshape(slab.id, REFERENCE_LINE, op));
+        let error = refused(&mut project, reshape(slab.id, REFERENCE_LINE, op.clone()));
         assert_eq!(reason(error).key(), "model-error-reshape-part", "{op:?}");
     }
 }

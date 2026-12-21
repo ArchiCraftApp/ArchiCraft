@@ -638,7 +638,7 @@ impl Kind for Wall {
                 continue;
             }
             done.push(part);
-            wall = match (part, *op) {
+            wall = match (part, op.clone()) {
                 (START, ReshapeOp::MoveNode { to }) => {
                     validate::check_point(to).map_err(ReshapeError::Invalid)?;
                     Wall { start: to, ..wall }

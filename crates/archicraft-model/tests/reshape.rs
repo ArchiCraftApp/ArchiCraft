@@ -491,8 +491,30 @@ fn operations_a_part_or_kind_does_not_take_are_refused() {
         (edge(OUTER, 0), ReshapeOp::MoveNode { to: p(1.0, 1.0) }),
         (node(OUTER, 0), ReshapeOp::OffsetEdge { distance: 0.5 }),
         (PartRef::Ring { ring: HOLE }, ReshapeOp::DeleteNode),
+        // EDT-015, SLB-003: the polygon operations take the outer ring as a
+        // whole, deleting a hole a hole as a whole.
+        (
+            PartRef::Ring { ring: HOLE },
+            ReshapeOp::Union {
+                polygon: vec![p(11.0, 2.0), p(14.0, 2.0), p(14.0, 4.0)],
+            },
+        ),
+        (
+            edge(OUTER, 0),
+            ReshapeOp::Difference {
+                polygon: vec![p(10.0, 7.0), p(13.0, 7.0), p(13.0, 10.0)],
+            },
+        ),
+        (
+            node(OUTER, 0),
+            ReshapeOp::AddHole {
+                polygon: vec![p(2.0, 5.0), p(3.0, 5.0), p(3.0, 6.0)],
+            },
+        ),
+        (PartRef::Ring { ring: OUTER }, ReshapeOp::DeleteHole),
+        (edge(HOLE, 0), ReshapeOp::DeleteHole),
     ] {
-        let error = refused(&mut project, reshape(floor, part, op));
+        let error = refused(&mut project, reshape(floor, part, op.clone()));
         assert_eq!(reason(error).key(), "model-error-reshape-part", "{part:?} {op:?}");
     }
 

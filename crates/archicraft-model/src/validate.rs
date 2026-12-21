@@ -538,7 +538,7 @@ pub fn validate_slab_polygon(
 /// holes, each valid on its own and counter-clockwise. No hole may touch
 /// the outer ring or lie outside it, and no two holes may touch or lie in
 /// each other.
-fn check_holes(rings: &[&[DVec2]]) -> Result<(), Message> {
+pub(crate) fn check_holes(rings: &[&[DVec2]]) -> Result<(), Message> {
     let rings = sweep::Rings::new(rings);
     // Ring 0 is the outline, ring i the hole i - 1.
     let parents = sweep::nesting(&rings).map_err(|(e, f)| {

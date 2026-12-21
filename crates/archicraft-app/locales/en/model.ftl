@@ -69,6 +69,10 @@ model-label-curve-edge = Curve edge
 model-label-straighten-edge = Straighten edge
 model-label-move-face = Move face
 model-label-offset-wall = Offset wall
+model-label-union = Add polygon
+model-label-difference = Subtract polygon
+model-label-add-hole = Add hole
+model-label-delete-hole = Delete hole
 
 ## Element kinds: the label (a name on its own, such as a heading) and the
 ## noun inside a sentence, with $count selecting the plural.
@@ -335,6 +339,10 @@ model-error-offset-collapse = The offset is larger than the outline allows.
 model-error-chamfer-length = A chamfer must be longer than zero and shorter than both edges at the corner.
 model-error-curve-edge = Curved edges arrive with arc geometry.
 model-error-reshape-part = This edit does not apply to the selected part.
+model-error-union-disjoint = The polygon must overlap or touch the outline.
+model-error-difference-split = The polygon would split the { $kind } into several parts. Use Split to divide it.
+model-error-difference-everything = The polygon covers the whole { $kind }. Delete the { $kind } instead.
+model-error-boolean-no-change = The polygon does not change the outline.
 model-error-reshape-unsupported = { $kind } elements do not support node and edge editing.
 model-error-face-on-reference-line = This face carries the reference line; use Offset wall.
 model-error-joined-wall-reversed = It would have to turn around to stay joined to the offset wall.

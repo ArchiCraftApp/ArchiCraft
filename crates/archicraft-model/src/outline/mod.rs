@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::message::Message;
 use crate::selection::PartRef;
 
+mod boolean;
 mod edit;
 
 pub use edit::{ReshapeError, ReshapeOp};
