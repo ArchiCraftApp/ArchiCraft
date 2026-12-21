@@ -58,6 +58,15 @@ model-label-ungroup = Ungroup
 model-label-rename-group = Rename group
 model-label-insert-relation = Add relation
 model-label-remove-relation = Remove relation
+model-label-move-node = Move node
+model-label-insert-node = Insert node
+model-label-delete-node = Delete node
+model-label-move-edge = Move edge
+model-label-offset-edge = Offset edge
+model-label-offset-all = Offset all edges
+model-label-chamfer = Chamfer corner
+model-label-curve-edge = Curve edge
+model-label-straighten-edge = Straighten edge
 
 ## Element kinds: the label (a name on its own, such as a heading) and the
 ## noun inside a sentence, with $count selecting the plural.
@@ -109,6 +118,8 @@ model-part-node = Node { $index }
 model-part-hole-node = Node { $index } of hole { $hole }
 model-part-edge = Edge { $index }
 model-part-hole-edge = Edge { $index } of hole { $hole }
+model-part-outline = Outline
+model-part-hole = Hole { $hole }
 model-part-skin = Skin { $index }
 model-part-segment = Segment { $index }, role { $role }
 model-part-face = Face { $index }
@@ -317,6 +328,9 @@ model-error-node-missing = The node no longer exists.
 model-error-edge-missing = The edge no longer exists.
 model-error-offset-collapse = The offset is larger than the outline allows.
 model-error-chamfer-length = A chamfer must be longer than zero and shorter than both edges at the corner.
+model-error-curve-edge = Curved edges arrive with arc geometry.
+model-error-reshape-part = This edit does not apply to the selected part.
+model-error-reshape-unsupported = { $kind } elements do not support node and edge editing.
 model-problem-home-storey-missing = { $name }: the home storey is missing.
 model-problem-layer-missing = { $name }: the layer is missing.
 model-problem-material-missing = { $name }: the material is missing.

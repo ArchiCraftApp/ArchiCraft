@@ -7,10 +7,14 @@
 
 use archicraft_model::command::CommandNote;
 use archicraft_model::glam::DVec2;
+use archicraft_model::outline::ReshapeOp;
 use archicraft_model::project::RepairThresholds;
+use archicraft_model::selection::PartTarget;
 use archicraft_model::template::default_metric_project;
 use archicraft_model::validate::RepairKind;
-use archicraft_model::{Command, CommandError, Element, History, MODEL_TOLERANCE, Message, Project, ProjectSettings};
+use archicraft_model::{
+    Command, CommandError, Element, History, MODEL_TOLERANCE, Message, PartRef, Project, ProjectSettings,
+};
 
 fn p(x: f64, y: f64) -> DVec2 {
     DVec2::new(x, y)
@@ -155,6 +159,37 @@ fn editing_a_slab_into_a_bow_tie_is_rejected() {
     let error = history
         .execute(&mut project, Command::UpdateElements(vec![edited]))
         .unwrap_err();
+    assert_eq!(reason(error).key(), "model-error-polygon-self-intersection-near");
+    assert_eq!(project, before);
+}
+
+/// EDT-018, validated on every edit: Command::Reshape rejects a node moved
+/// so that the outline crosses itself with the same message, and changes
+/// nothing (EDT-008).
+#[test]
+fn reshaping_a_slab_into_a_bow_tie_is_rejected() {
+    let mut project = default_metric_project();
+    let mut history = History::default();
+    let original = slab(&project, square());
+    history
+        .execute(&mut project, Command::AddElements(vec![original.clone()]))
+        .unwrap();
+    let before = project.clone();
+    let corner = outline_of(&project, &original)
+        .iter()
+        .position(|q| *q == p(4.0, 4.0))
+        .unwrap();
+    let command = Command::Reshape {
+        targets: vec![PartTarget {
+            element: original.id,
+            part: PartRef::Node {
+                ring: 0,
+                index: u32::try_from(corner).unwrap(),
+            },
+        }],
+        op: ReshapeOp::MoveNode { to: p(-1.0, 2.0) },
+    };
+    let error = history.execute(&mut project, command).unwrap_err();
     assert_eq!(reason(error).key(), "model-error-polygon-self-intersection-near");
     assert_eq!(project, before);
 }

@@ -17,20 +17,22 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::changes::ChangeLog;
-use crate::element::{Element, KindTag};
+use crate::element::{Element, ElementKind, KindTag};
 use crate::group::Group;
 use crate::ids::{ElementId, GroupId, LayerId, MaterialId, ProfileId, RelationId, StoreyId, ViewId};
 use crate::layer::Layer;
 use crate::material::Material;
 use crate::message::Message;
+use crate::outline::{ReshapeError, ReshapeOp};
 use crate::profile::Profile;
 use crate::project::{
     DefaultsSlot, Location, NameCounters, Project, ProjectInfo, ProjectSettings, Projection, ToolDefaults, View3d,
     ViewCamera,
 };
 use crate::relations::Relation;
+use crate::selection::{PartRef, PartTarget, SelItem};
 use crate::storey::{MAX_CUT_PLANE_HEIGHT, Storey, StoreyList};
-use crate::tolerance::near_zero;
+use crate::tolerance::{MODEL_TOLERANCE, near_zero};
 use crate::transfer::{SettingsSource, transfer_settings};
 use crate::transform::{Transform, TransformContext, TransformError, TransformNote};
 use crate::validate::{self, MAX_DECIMALS, Repair};
@@ -53,6 +55,22 @@ pub enum Command {
     MoveElements {
         ids: Vec<ElementId>,
         delta: DVec2,
+    },
+    /// Applies the node, edge or ring operation `op` to every target, as one
+    /// undo step (EDT-008, EDT-009, EDT-010, SLB-003, SLB-008), through the
+    /// kinds' [`Kind::reshape`](crate::kinds::Kind::reshape). The targets
+    /// usually come from [`Selection::part_targets`]; several targets of
+    /// one element address it as it is before the command and change it
+    /// together ([`Outline::reshape_parts`]). The results are validated and repaired as by
+    /// [`Command::UpdateElements`] (EDT-018, EDT-019); planning notes the
+    /// part to select afterwards for each target that has one
+    /// ([`CommandNote::FollowUp`]).
+    ///
+    /// [`Selection::part_targets`]: crate::selection::Selection::part_targets
+    /// [`Outline::reshape_parts`]: crate::outline::Outline::reshape_parts
+    Reshape {
+        targets: Vec<PartTarget>,
+        op: ReshapeOp,
     },
     InsertStorey {
         reference: StoreyId,
@@ -234,6 +252,7 @@ impl Command {
             Command::DeleteElements(ids) => elements("model-label-delete-elements", ids.len()),
             Command::UpdateElements(e) => elements("model-label-edit-elements", e.len()),
             Command::MoveElements { ids, .. } => elements("model-label-move-elements", ids.len()),
+            Command::Reshape { op, .. } => Message::new(op.label_key()),
             Command::InsertStorey { .. } => Message::new("model-label-insert-storey"),
             Command::DeleteStorey { .. } => Message::new("model-label-delete-storey"),
             Command::RenameStorey { .. } => Message::new("model-label-rename-storey"),
@@ -294,6 +313,7 @@ impl Command {
                 }
                 plan_transform_elements(project, ids, &Transform::plan_move(*delta), notes)
             }
+            Command::Reshape { targets, op } => plan_reshape(project, targets, op, notes),
             Command::InsertStorey {
                 reference,
                 above,
@@ -998,6 +1018,103 @@ fn plan_transform_elements(
     plan_update_elements(project, &transformed, notes)
 }
 
+/// Plans [`Command::Reshape`] (EDT-008, EDT-009, EDT-010): each target's
+/// element is cloned once, locked elements refused (ELM-013), the operation
+/// applied to all of the element's targets at once through
+/// [`ElementKind::reshape`](crate::kinds::ElementKind::reshape), each
+/// addressed in the element as it was before the command, and the results
+/// validated and repaired by [`plan_update_elements`] into
+/// [`Edit::ReplaceElement`]s, so undo and redo come for free.
+///
+/// The user interface may hold indices from before an edit, so a ring,
+/// node or edge that no longer exists is [`CommandError::NotFound`] naming
+/// it. Repair may merge or drop nodes after the operation, so each
+/// follow-up part is looked up again in the repaired element by where it
+/// lies ([`retarget`]) before it is noted.
+fn plan_reshape(
+    project: &Project,
+    targets: &[PartTarget],
+    op: &ReshapeOp,
+    notes: &mut Vec<CommandNote>,
+) -> Result<Vec<Edit>, CommandError> {
+    // Each element once, with the indices of its targets in `targets`.
+    let mut grouped: IndexMap<ElementId, Vec<usize>> = IndexMap::new();
+    for (k, target) in targets.iter().enumerate() {
+        grouped.entry(target.element).or_default().push(k);
+    }
+    let mut reshaped: IndexMap<ElementId, Element> = IndexMap::new();
+    // The follow-up part of each target with its points after the
+    // element's operations.
+    let mut follow_ups: Vec<Option<(PartRef, Vec<DVec2>)>> = vec![None; targets.len()];
+    for (&id, indices) in &grouped {
+        let old = find_element(project, id)?;
+        if let Some(reason) = project.edit_lock_reason(old) {
+            return Err(CommandError::Locked(reason));
+        }
+        let mut element = old.clone();
+        let parts: Vec<PartRef> = indices.iter().map(|&k| targets[k].part).collect();
+        let parts_after = match element.kind.reshape(&parts, op) {
+            Ok(parts_after) => parts_after,
+            Err(ReshapeError::NotFound(message)) => return Err(CommandError::NotFound(message)),
+            Err(ReshapeError::Invalid(reason) | ReshapeError::Unsupported(reason)) => {
+                return Err(element_invalid(&element, reason));
+            }
+        };
+        for (&k, part) in indices.iter().zip(parts_after) {
+            follow_ups[k] = part.and_then(|part| element.kind.part_outline(&part).map(|points| (part, points)));
+        }
+        reshaped.insert(id, element);
+    }
+    if reshaped.is_empty() {
+        return Err(CommandError::NoChange);
+    }
+    let elements: Vec<Element> = reshaped.into_values().collect();
+    let edits = plan_update_elements(project, &elements, notes)?;
+    let tolerance = project.settings.repair.min_edge_length.max(MODEL_TOLERANCE);
+    for (target, follow_up) in targets.iter().zip(follow_ups) {
+        let Some((part, points)) = follow_up else {
+            continue;
+        };
+        let id = target.element;
+        let stored = edits
+            .iter()
+            .find_map(|edit| match edit {
+                Edit::ReplaceElement(e) if e.id == id => Some(e),
+                _ => None,
+            })
+            .or_else(|| project.element(id));
+        if let Some(part) = stored.and_then(|e| retarget(&e.kind, part, &points, tolerance)) {
+            notes.push(CommandNote::FollowUp(SelItem::part(id, part)));
+        }
+    }
+    Ok(edits)
+}
+
+/// The part of `kind` that lies where `points` are, within `tolerance`:
+/// `part` itself if it still does, otherwise a part of the same sort
+/// (node, edge, …) that does, as after repair merged or dropped nodes
+/// (EDT-019). An edge may run the other way round. A whole ring keeps its
+/// address while the ring exists. `None` if no part lies there.
+fn retarget(kind: &ElementKind, part: PartRef, points: &[DVec2], tolerance: f64) -> Option<PartRef> {
+    if let PartRef::Ring { .. } = part {
+        return kind.validate_part(&part).then_some(part);
+    }
+    let lies_there = |candidate: &PartRef| {
+        kind.part_outline(candidate).is_some_and(|other| {
+            let near = |(a, b): (&DVec2, &DVec2)| a.distance(*b) <= tolerance;
+            other.len() == points.len()
+                && (other.iter().zip(points).all(near) || other.iter().rev().zip(points).all(near))
+        })
+    };
+    if lies_there(&part) {
+        return Some(part);
+    }
+    kind.part_refs()
+        .into_iter()
+        .filter(|candidate| std::mem::discriminant(candidate) == std::mem::discriminant(&part))
+        .find(lies_there)
+}
+
 /// Keeps an element's absolute position while it moves to `target` storey
 /// whose elevation will be `target_elevation`; storey-linked values become
 /// fixed (STR-004).
@@ -1660,6 +1777,13 @@ pub enum CommandNote {
     Transform(TransformNote),
     /// Validation repaired an element's outline (EDT-018, EDT-019).
     Repair(Repair),
+    /// The part to select after a reshape in place of its target (EDT-008):
+    /// the moved node or edge, the inserted node, the chamfer's edge, as it
+    /// lies after repair. The selection replaces the target by it, then
+    /// drops what an edit made stale ([`Selection::retain_valid`]).
+    ///
+    /// [`Selection::retain_valid`]: crate::selection::Selection::retain_valid
+    FollowUp(SelItem),
 }
 
 /// One executed command with the edits needed to undo and redo it.

@@ -13,14 +13,15 @@ use archicraft_model::fields::COMMON_FIELDS;
 use archicraft_model::glam::DVec2;
 use archicraft_model::kinds::{Anchor, CrossSection, Dummy, KINDS};
 use archicraft_model::message::ALL_KEYS;
+use archicraft_model::outline::ReshapeOp;
 use archicraft_model::template::default_metric_project;
 use archicraft_model::transform::{TransformClass, TransformError};
 use archicraft_model::units::{
     AngleUnit, AreaUnit, LengthUnit, NumberFormat, ParseError, SlopeFormat, UnitSettings, VolumeUnit, format_length,
 };
 use archicraft_model::{
-    AnchorPos, ElementKind, IfcClass, KindTag, Message, ParametricShape, Position, PredefinedType, ProfileDimension,
-    ReferenceLine, RepairThresholds, SlabReference, StructuralFunction,
+    AnchorPos, ElementKind, IfcClass, KindTag, Message, ParametricShape, PartRef, Position, PredefinedType,
+    ProfileDimension, ReferenceLine, RepairThresholds, SlabReference, StructuralFunction,
 };
 use catalogue_check::{assert_catalogue_matches, variables_of_pattern};
 use fluent_syntax::ast::Entry;
@@ -90,6 +91,7 @@ fn representatives() -> Vec<Message> {
         ]
         .map(Message::new),
     );
+    messages.extend(reshape_representatives());
     for &kind in KindTag::ALL {
         messages.push(Message::new(kind.label_key()));
         // The noun takes a plain count for its plural, rendered by the
@@ -100,6 +102,41 @@ fn representatives() -> Vec<Message> {
     messages.extend(label_representatives());
     messages.extend(part_representatives());
     messages.extend(transform_representatives());
+    messages
+}
+
+/// The labels of the reshape operations (EDT-008, EDT-010), one per
+/// operation, and the refusal of a kind without node and edge editing.
+fn reshape_representatives() -> Vec<Message> {
+    let at = DVec2::ONE;
+    let mut messages: Vec<Message> = [
+        ReshapeOp::MoveNode { to: at },
+        ReshapeOp::InsertNode { at },
+        ReshapeOp::DeleteNode,
+        ReshapeOp::MoveEdge {
+            delta: at,
+            keep_directions: true,
+        },
+        ReshapeOp::OffsetEdge { distance: 0.5 },
+        ReshapeOp::OffsetAll { distance: 0.5 },
+        ReshapeOp::Chamfer { distance: 0.5 },
+        ReshapeOp::CurveEdge { through: at },
+        ReshapeOp::Straighten,
+    ]
+    .iter()
+    .map(|op| Message::new(op.label_key()))
+    .collect();
+    let project = default_metric_project();
+    let mut wall = project
+        .new_wall(project.storeys.ground(), DVec2::ZERO, DVec2::X, 0)
+        .kind;
+    let start = PartRef::Node { ring: 0, index: 0 };
+    messages.push(
+        wall.reshape(&[start], &ReshapeOp::DeleteNode)
+            .unwrap_err()
+            .message()
+            .clone(),
+    );
     messages
 }
 
@@ -141,8 +178,8 @@ fn label_representatives() -> Vec<Message> {
 }
 
 /// The labels of the selectable parts (SEL-008), as the kinds produce them:
-/// the nodes and edges of a slab's outline and hole, a wall's skin and the
-/// test kind's part of every category.
+/// the nodes and edges of a slab's outline and hole and the whole outline
+/// and hole, a wall's skin and the test kind's part of every category.
 fn part_representatives() -> Vec<Message> {
     let project = default_metric_project();
     let storey = project.storeys.ground();
@@ -165,7 +202,9 @@ fn part_representatives() -> Vec<Message> {
     });
     let mut messages = Vec::new();
     for kind in [&slab.kind, &wall.kind, &dummy] {
-        for part in kind.part_refs() {
+        let rings = [PartRef::Ring { ring: 0 }, PartRef::Ring { ring: 1 }];
+        let whole_rings = rings.into_iter().filter(|ring| kind.validate_part(ring));
+        for part in kind.part_refs().into_iter().chain(whole_rings) {
             let label = kind.part_label(&part).unwrap();
             if !messages.iter().any(|m: &Message| m.key() == label.key()) {
                 messages.push(label);
@@ -218,6 +257,8 @@ fn error_representatives() -> Vec<Message> {
         "model-error-edge-missing",
         "model-error-offset-collapse",
         "model-error-chamfer-length",
+        "model-error-curve-edge",
+        "model-error-reshape-part",
         "model-error-element-not-found",
         "model-error-duplicate-element-id",
         "model-error-kind-change",
