@@ -14,7 +14,9 @@
 //! input and takes no points; moving the region takes two points
 //! (`MoveRegionTool`). The handles of the selected elements and their hit
 //! test are in [`handles`] (EDT-008, EDT-009); a click on a handle opens
-//! the contextual edit palette of [`palette`] (EDT-008).
+//! the contextual edit palette of [`palette`] (EDT-008), whose Move node and
+//! Move endpoint, like a press-drag on such a handle, start the
+//! [`ReshapeTool`] (EDT-009).
 
 mod column;
 mod contour;
@@ -22,6 +24,7 @@ pub mod handles;
 mod measure;
 pub mod palette;
 mod region;
+pub mod reshape;
 mod slab;
 mod space;
 mod text;
@@ -39,6 +42,7 @@ pub use column::ColumnMode;
 pub use contour::{Accepts, Contour, ContourDetection};
 pub use measure::{MeasureMode, MeasureTool, Measurement};
 pub use region::MoveRegionTool;
+pub use reshape::ReshapeTool;
 pub use slab::SlabMode;
 pub use space::{SpaceDetection, SpaceMode};
 pub use text::TextEditor;

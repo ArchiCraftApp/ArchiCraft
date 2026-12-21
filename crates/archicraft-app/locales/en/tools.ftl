@@ -141,6 +141,17 @@ prompt-column-key-angle = types the angle
 prompt-column-key-constrain = constrains angles
 prompt-column-key-cancel = drops the position
 
+## The reshape tool (EDT-009, WAL-033): the prompt of its step, which moves
+## a node of an outline or the end of a wall, and prompt-reshape-key-*, the
+## key hints shown after it.
+
+prompt-reshape-move-node = Move node: click the new position or type a distance
+prompt-reshape-move-endpoint = Move endpoint: click the new position of the end or type a distance
+prompt-reshape-key-distance = types the distance
+prompt-reshape-key-next-field = moves to the next field
+prompt-reshape-key-constrain = constrains angles
+prompt-reshape-key-cancel = ends the move
+
 ## The contextual edit palette of part handles (EDT-008), as tool-palette-*:
 ## its entries, the tooltips of entries whose tool arrives later, naming it,
 ## and the status line message of the curved-geometry stubs. tool-palette
@@ -164,7 +175,6 @@ tool-palette-move = Move
 tool-palette-rotate = Rotate
 tool-palette-mirror = Mirror
 tool-palette-elevate = Elevate
-tool-palette-later-reshape-tool = Arrives with the reshape tool (archicraft-yaln.3).
 tool-palette-later-reshape-commands = Arrives with the reshape commands (archicraft-6os3).
 tool-palette-later-wall-editing = Arrives with wall editing (archicraft-az5p).
 tool-palette-later-transform-tool = Arrives with the transform tool (archicraft-aw2o).

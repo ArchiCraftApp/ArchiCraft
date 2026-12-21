@@ -5,8 +5,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use archicraft_model::command::CommandNote;
 use archicraft_model::{
-    Command, CommandError, Element, ElementId, ElementKind, GroupId, KindTag, Message, Selection, StoreyId, ViewId,
+    Command, CommandError, Element, ElementId, ElementKind, GroupId, KindTag, Message, SelItem, Selection, StoreyId,
+    ViewId,
 };
 
 use crate::commands::{CommandId, Keymap, Origin, Target};
@@ -15,7 +17,7 @@ use crate::input::{Frame2d, InputConsumer, PointInput, SnapIndex};
 use crate::persistence::prefs::Preferences;
 use crate::region::SelectionRegion;
 use crate::tools::palette::ReshapeState;
-use crate::tools::{MoveRegionTool, TextEditor, ToolKind, ToolState, UserOriginTool};
+use crate::tools::{MoveRegionTool, ReshapeTool, TextEditor, ToolKind, ToolState, UserOriginTool};
 use crate::tr;
 use crate::views::filter::{AcceptAll, ViewFilter};
 use crate::views::plan::PlanViewState;
@@ -74,6 +76,8 @@ pub enum Consumer {
     UserOrigin(UserOriginTool),
     /// Moving the selection region (SEL-005).
     MoveRegion(MoveRegionTool),
+    /// Moving a node or a wall end (EDT-009, WAL-033).
+    Reshape(ReshapeTool),
 }
 
 impl Consumer {
@@ -83,6 +87,7 @@ impl Consumer {
             Consumer::Tool => tool,
             Consumer::UserOrigin(origin) => origin,
             Consumer::MoveRegion(region) => region,
+            Consumer::Reshape(reshape) => reshape,
         }
     }
 
@@ -92,6 +97,7 @@ impl Consumer {
             Consumer::Tool => tool,
             Consumer::UserOrigin(origin) => origin,
             Consumer::MoveRegion(region) => region,
+            Consumer::Reshape(reshape) => reshape,
         }
     }
 
@@ -101,6 +107,7 @@ impl Consumer {
             Consumer::Tool => tool.input_storey(),
             Consumer::UserOrigin(origin) => origin.storey,
             Consumer::MoveRegion(region) => region.storey,
+            Consumer::Reshape(reshape) => Some(reshape.storey),
         }
     }
 }
@@ -416,6 +423,70 @@ impl Workspace {
         if let Some(region) = &self.selection_region {
             self.active_consumer = Consumer::MoveRegion(MoveRegionTool::new(region.shape.corners()));
             self.input = PointInput::default();
+        }
+    }
+
+    /// Starts `tool`, which moves a node or a wall end (EDT-009); the tool
+    /// and its points wait meanwhile.
+    pub fn start_reshape(&mut self, tool: ReshapeTool) {
+        self.active_consumer = Consumer::Reshape(tool);
+        self.input = PointInput::default();
+    }
+
+    /// Runs the reshape tool's `command` (EDT-009). Once it ran, the tool
+    /// ends and the selected parts it moved are replaced by their follow-up
+    /// parts ([`CommandNote::FollowUp`]), as they lie after repair; what the
+    /// edit made stale is dropped. A command that moved nothing ends the
+    /// tool and leaves the selection. When the project rejects it, the
+    /// status line says why and the tool stays for another point.
+    pub fn finish_reshape(&mut self, command: Command) {
+        let targets = match &command {
+            Command::Reshape { targets, .. } => targets.clone(),
+            _ => Vec::new(),
+        };
+        match self.run(command) {
+            // The project rejected it: the tool stays for another point.
+            None => return,
+            // Nothing moved, so there are no follow-up parts to take.
+            Some(false) => return self.end_consumer(),
+            Some(true) => {}
+        }
+        let mut follow_ups: Vec<SelItem> = self
+            .doc
+            .history
+            .last_notes()
+            .iter()
+            .filter_map(|entry| match entry {
+                CommandNote::FollowUp(item) => Some(*item),
+                _ => None,
+            })
+            .collect();
+        let retargeted: Vec<SelItem> = self
+            .selection
+            .items()
+            .map(|&item| {
+                let moved = targets.iter().any(|t| item == SelItem::part(t.element, t.part));
+                match follow_ups.iter().position(|f| f.element == item.element) {
+                    Some(i) if moved => follow_ups.remove(i),
+                    _ => item,
+                }
+            })
+            .collect();
+        self.selection.clear();
+        for item in retargeted {
+            self.selection.insert(item);
+        }
+        self.prune_selection();
+        self.end_consumer();
+    }
+
+    /// Ends the reshape tool once the model changed under it, by another
+    /// edit, an undo or a redo: its parts may be numbered otherwise now.
+    pub fn end_stale_reshape(&mut self) {
+        if let Consumer::Reshape(tool) = &self.active_consumer
+            && tool.is_stale(&self.doc.project)
+        {
+            self.end_consumer();
         }
     }
 
@@ -863,6 +934,78 @@ mod tests {
     use crate::input::{Effect, InputContext, KeyInput, Modifiers, SnapIndex, SurfaceFrame};
     use crate::region::RegionStoreys;
     use archicraft_geometry::SelectionShape;
+
+    /// EDT-009, EDT-008: once the reshape tool's move ran, a selected part
+    /// it moved is replaced by the follow-up part: moving the node at (4, 4)
+    /// onto the one at (4, 0) merges them on repair, so the selected node
+    /// becomes the merged one, not the node now numbered as it was. A move
+    /// that changes nothing ends the tool and leaves the selection.
+    #[test]
+    fn the_reshape_tool_retargets_the_selected_part() {
+        use archicraft_model::samples::FixtureBuilder;
+        use archicraft_model::{PartClass, PartRef};
+
+        use crate::input::Outcome;
+        use crate::tools::handles::Handle;
+        use crate::views::handles::HandleStyle;
+
+        let mut b = FixtureBuilder::new("reshape-retarget");
+        let ground = b.storey(0);
+        let ring = [(0.0, 0.0), (2.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)].map(|(x, y)| DVec2::new(x, y));
+        let slab = b.slab(ground, ring.to_vec(), Vec::new());
+        b.commit();
+        let mut ws = Workspace::new(Document::new(b.finish(), 100), Preferences::default());
+        let node = |index| PartRef::Node { ring: 0, index };
+        let start = |ws: &mut Workspace, index: u32| {
+            let handle = Handle {
+                element: slab,
+                part: node(index),
+                class: PartClass::Node,
+                at: ring[index as usize],
+                dir: None,
+                style: HandleStyle::Active,
+            };
+            let tool = ReshapeTool::move_node(&ws.doc.project, ground, &handle, &[slab]).unwrap();
+            ws.start_reshape(tool);
+        };
+        let commit = |ws: &mut Workspace, to: DVec2| {
+            let project = ws.doc.project.clone();
+            let Outcome::Execute(command) = ws.active_consumer.get_mut(&mut ws.tool).commit(&project, ground, to)
+            else {
+                panic!("a command")
+            };
+            ws.finish_reshape(command);
+        };
+
+        ws.selection.insert(SelItem::part(slab, node(3)));
+        start(&mut ws, 3);
+        commit(&mut ws, ring[3]);
+        assert_eq!(ws.active_consumer, Consumer::Tool, "nothing moved, the tool ended");
+        assert_eq!(
+            ws.selection.items().copied().collect::<Vec<_>>(),
+            [SelItem::part(slab, node(3))]
+        );
+
+        start(&mut ws, 3);
+        commit(&mut ws, ring[2]);
+        assert_eq!(ws.active_consumer, Consumer::Tool);
+        let element = ws.doc.project.element(slab).unwrap();
+        let nodes = element
+            .kind
+            .part_refs()
+            .iter()
+            .filter(|p| matches!(p, PartRef::Node { .. }))
+            .count();
+        assert_eq!(nodes, 4, "repair merged the two nodes");
+        let selected: Vec<SelItem> = ws.selection.items().copied().collect();
+        assert_eq!(selected.len(), 1, "{selected:?}");
+        let part = selected[0].part.unwrap();
+        assert_eq!(
+            element.kind.part_anchor(&part),
+            Some(ring[2]),
+            "the merged node: {part:?}"
+        );
+    }
 
     /// UND-003: switching to the slab tool with three pending chain points
     /// keeps the chain: its two walls are created as one undo step.

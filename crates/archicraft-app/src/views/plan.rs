@@ -58,6 +58,9 @@ pub struct PlanViewState {
     /// Where an Alt-drag of the selection region's outline started, while
     /// it moves the region (SEL-005).
     region_drag: Option<DVec2>,
+    /// A press-drag on a handle started the reshape tool (EDT-009): the
+    /// release places the part where the button goes up.
+    handle_drag: bool,
     /// The elements in the selection region this plan drew marked last
     /// frame (SEL-005).
     pub region_marked: Vec<ElementId>,
@@ -131,6 +134,7 @@ impl Default for PlanViewState {
             area: None,
             finish_area: false,
             region_drag: None,
+            handle_drag: false,
             region_marked: Vec::new(),
             last_rect: Rect::NOTHING,
             pick: None,
@@ -1405,6 +1409,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     // The edit palette of a handle (EDT-008) takes its keys before the
     // view: Esc closes it rather than clearing the selection.
     edit_palette::close_if_stale(ws);
+    ws.end_stale_reshape();
     let mut edit_command = None;
     if active && !ui.ctx().text_edit_focused() {
         edit_command = edit_palette::keys(ui, ws, storey);
@@ -1470,6 +1475,26 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
                 && !mods.command
         })
         .and_then(|world| handles::hit(&state.last_handles, world, tolerance.node).copied());
+    // EDT-009: a press-drag on a handle of the selection runs the part's
+    // drag command, which starts the reshape tool at the handle, instead of
+    // an area selection; the release places the part.
+    let pressed_handle = ui
+        .input(|i| i.pointer.press_origin())
+        .and_then(|p| surface.to_plane(screen(p)))
+        .filter(|_| {
+            response.drag_started_by(PointerButton::Primary)
+                && selecting
+                && !region_tool
+                && !swallowed
+                && !area_clicks
+                && !mods.shift
+                && !mods.command
+                && !mods.alt
+        })
+        .and_then(|world| handles::hit(&state.last_handles, world, tolerance.node).copied());
+    if let Some(handle) = pressed_handle {
+        state.handle_drag = edit_palette::drag(ws, storey, handle);
+    }
     // Where the area selection takes a click (SEL-003): while it waits for
     // clicks, or, with the polygon, on empty space, which starts it, so that
     // clicks on elements still select them.
@@ -1595,6 +1620,25 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
             apply(ws, effect);
         }
     }
+    // The release of a handle's drag places the part where the button went
+    // up, whatever the input mode (EDT-009); typed input that already
+    // placed it ended the tool.
+    if state.handle_drag && !ui.input(|i| i.pointer.primary_down()) {
+        state.handle_drag = false;
+        let released = ui
+            .input(|i| i.pointer.latest_pos())
+            .and_then(|p| surface.to_plane(screen(p)))
+            .or(cursor_world);
+        if matches!(ws.active_consumer, Consumer::Reshape(_))
+            && let Some(world) = released
+            && let Some(input) = &input
+        {
+            let ctx = input.ctx(&ws.doc.project, ws.frames, &ws.active_consumer, &ws.tool);
+            let consumer = ws.active_consumer.get_mut(&mut ws.tool);
+            let effect = ws.input.click(world, mods, consumer, &ctx);
+            apply(ws, effect);
+        }
+    }
 
     // Point input: the resolved point and its tracker after this frame's
     // keys and clicks (INP-001, INP-002).
@@ -1648,6 +1692,7 @@ pub fn ui(ui: &mut Ui, ws: &mut Workspace, storey: StoreyId) {
     if selecting
         && !swallowed
         && !region_dragging
+        && pressed_handle.is_none()
         && state.area.is_none()
         && response.drag_started_by(PointerButton::Primary)
     {
@@ -1992,12 +2037,13 @@ fn execute_tool_command(ws: &mut Workspace, command: Command) {
 /// Runs what a key, click or double-click asks for. Esc that found nothing
 /// to cancel goes on down the ladder: a transient consumer, the selection,
 /// then the drawing tool (INP-003). A transient consumer that is done hands
-/// over its result (INP-014).
+/// over its result (INP-014); the reshape tool's command ends it (EDT-009).
 fn apply(ws: &mut Workspace, effect: Effect) {
     match effect {
         Effect::NothingToCancel if ws.active_consumer != Consumer::Tool => ws.end_consumer(),
         Effect::None => {}
         Effect::Execute(command) if ws.active_consumer == Consumer::Tool => execute_tool_command(ws, command),
+        Effect::Execute(command) if matches!(ws.active_consumer, Consumer::Reshape(_)) => ws.finish_reshape(command),
         Effect::Execute(command) => {
             ws.execute(command);
         }

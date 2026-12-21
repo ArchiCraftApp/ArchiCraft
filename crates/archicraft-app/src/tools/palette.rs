@@ -10,7 +10,8 @@
 //! tool arrives later are listed but disabled, with a tooltip naming it;
 //! Curve edge and Fillet corner report that curved geometry arrives later;
 //! Straighten edge is enabled on a curved edge only. Delete node runs at
-//! once as one [`Command::Reshape`].
+//! once as one [`Command::Reshape`]; Move node and Move endpoint start the
+//! [`ReshapeTool`] on the part (EDT-009).
 //!
 //! The palette highlights the command used last on that kind and class,
 //! kept in the preferences ([`Preferences::palette_last`]), or else its
@@ -20,6 +21,10 @@
 //! redo included, closes it too. A locked element's handle shows why it
 //! cannot be edited instead (ELM-013).
 //!
+//! A press-drag on a handle runs a command without the palette ([`drag`],
+//! EDT-009): the one used last on the part if it takes a drag, otherwise
+//! the part's first command that does.
+//!
 //! [`Preferences::palette_last`]: crate::persistence::prefs::Preferences::palette_last
 
 use archicraft_model::outline::ReshapeOp;
@@ -27,8 +32,9 @@ use archicraft_model::{Command, KindTag, PartClass, StoreyId};
 use egui::{Key, Modifiers, Pos2, Ui, vec2};
 
 use super::handles::Handle;
+use super::reshape::ReshapeTool;
 use crate::tr;
-use crate::workspace::{Request, Workspace};
+use crate::workspace::{Consumer, Request, Workspace};
 
 /// How far the palette stands off its handle, right and down, in screen
 /// points: beside the part, clear of the handle and its hover ring.
@@ -64,8 +70,6 @@ pub enum PaletteCommand {
 /// The tool that brings a palette entry, while it has not arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Later {
-    /// Dragging nodes and wall ends (archicraft-yaln.3).
-    ReshapeTool,
     /// The other interactive outline commands (archicraft-6os3).
     ReshapeCommands,
     /// Dragging wall faces and reference lines (archicraft-az5p).
@@ -77,7 +81,6 @@ enum Later {
 impl Later {
     fn hint(self) -> String {
         match self {
-            Later::ReshapeTool => tr!("tool-palette-later-reshape-tool"),
             Later::ReshapeCommands => tr!("tool-palette-later-reshape-commands"),
             Later::WallEditing => tr!("tool-palette-later-wall-editing"),
             Later::TransformTool => tr!("tool-palette-later-transform-tool"),
@@ -201,14 +204,19 @@ impl PaletteCommand {
     fn later(self) -> Option<Later> {
         use PaletteCommand as C;
         match self {
-            C::MoveNode | C::MoveEndpoint => Some(Later::ReshapeTool),
             C::InsertNode | C::ChamferCorner | C::MoveEdge | C::OffsetEdge | C::OffsetAll => {
                 Some(Later::ReshapeCommands)
             }
             C::ChangeThickness | C::OffsetWall => Some(Later::WallEditing),
             C::Move | C::Rotate | C::Mirror | C::Elevate => Some(Later::TransformTool),
-            C::DeleteNode | C::FilletCorner | C::CurveEdge | C::StraightenEdge => None,
+            C::MoveNode | C::MoveEndpoint | C::DeleteNode | C::FilletCorner | C::CurveEdge | C::StraightenEdge => None,
         }
+    }
+
+    /// Whether the command follows the pointer from the part, so that a
+    /// press-drag on the part's handle can run it (EDT-009).
+    pub fn drags(self) -> bool {
+        matches!(self, PaletteCommand::MoveNode | PaletteCommand::MoveEndpoint)
     }
 }
 
@@ -355,9 +363,26 @@ impl Palette {
         matches!(&self.content, PaletteContent::Commands { entries, .. }
             if entries.iter().any(|e| e.enabled && e.command == command))
     }
+
+    /// The command a press-drag on the handle runs (EDT-009): the
+    /// highlighted one, the command used last, if it takes a drag,
+    /// otherwise the first enabled entry that does; `None` without one.
+    pub fn drag_command(&self) -> Option<PaletteCommand> {
+        let PaletteContent::Commands { entries, .. } = &self.content else {
+            return None;
+        };
+        self.highlighted().filter(|c| c.drags()).or_else(|| {
+            entries
+                .iter()
+                .find(|e| e.enabled && e.command.drags())
+                .map(|e| e.command)
+        })
+    }
 }
 
-/// The edit state of the plan views: the open edit palette, if any.
+/// The edit state of the plan views: the open edit palette, if any. The
+/// reshape tool a palette command starts is the workspace's active point
+/// consumer ([`Consumer::Reshape`](crate::workspace::Consumer::Reshape)).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReshapeState {
     pub palette: Option<Palette>,
@@ -454,15 +479,41 @@ pub fn show(ui: &Ui, palette: &Palette, anchor: Pos2) -> Option<PaletteCommand> 
 
 /// Runs `command` of the open palette and closes it (EDT-008): Delete node
 /// and Straighten edge as one [`Command::Reshape`] on the palette's part,
+/// Move node and Move endpoint start the [`ReshapeTool`] on it (EDT-009),
 /// Curve edge and Fillet corner report that curved geometry arrives later.
 /// The command becomes the last used on its kind and part class, kept in
 /// the preferences. A command the palette does not offer enabled does
 /// nothing, and so does any command once the model changed since the
 /// palette opened, as [`close_if_stale`] explains.
 pub fn run(ws: &mut Workspace, command: PaletteCommand) {
-    let Some(palette) = ws.reshape.palette.take() else {
-        return;
+    if let Some(palette) = ws.reshape.palette.take() {
+        run_on(ws, palette, command);
+    }
+}
+
+/// A press-drag on `handle` in the plan of `storey` (EDT-009): runs the
+/// part's [drag command](Palette::drag_command), which starts the
+/// [`ReshapeTool`] at the handle, so that the drag moves the part. A locked
+/// element's handle opens its palette, which says why it cannot be edited
+/// (ELM-013); a part without a drag command does nothing. Returns whether
+/// a tool started.
+pub fn drag(ws: &mut Workspace, storey: StoreyId, handle: Handle) -> bool {
+    let Some(palette) = Palette::open(ws, storey, handle) else {
+        return false;
     };
+    if let PaletteContent::Locked { .. } = palette.content {
+        ws.reshape.palette = Some(palette);
+        return false;
+    }
+    let Some(command) = palette.drag_command() else {
+        return false;
+    };
+    run_on(ws, palette, command);
+    matches!(ws.active_consumer, Consumer::Reshape(_))
+}
+
+/// Runs `command` on the part of `palette`, as [`run`] describes.
+fn run_on(ws: &mut Workspace, palette: Palette, command: PaletteCommand) {
     if !palette.offers(command) || palette.revision != ws.doc.project.revision {
         return;
     }
@@ -483,6 +534,12 @@ pub fn run(ws: &mut Workspace, command: PaletteCommand) {
         PaletteCommand::StraightenEdge => {
             ws.execute(reshape(ReshapeOp::Straighten));
             ws.prune_selection();
+        }
+        PaletteCommand::MoveNode | PaletteCommand::MoveEndpoint => {
+            let selected = ws.selection.elements();
+            if let Some(tool) = ReshapeTool::move_node(&ws.doc.project, palette.storey, &palette.handle, &selected) {
+                ws.start_reshape(tool);
+            }
         }
         PaletteCommand::CurveEdge | PaletteCommand::FilletCorner => ws.info(tr!("tool-palette-curved-geometry")),
         _ => {}
