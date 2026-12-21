@@ -13,7 +13,7 @@ use archicraft_model::message::ALL_KEYS;
 use archicraft_model::template::default_metric_project;
 use archicraft_model::{
     Arg, Command, Element, ElementId, ElementKind, History, MODEL_TOLERANCE, Message, PartRef, Project, ReferenceLine,
-    SelItem, Selection, Space, WallPart, samples,
+    SelItem, Selection, Space, WallPart, WallSide, samples,
 };
 use common::{ground, wall};
 
@@ -106,6 +106,10 @@ fn edge(ring: u16, index: u32) -> PartRef {
 
 fn skin(index: u16) -> PartRef {
     PartRef::Kind(KindPart::from(WallPart::Skin { index }))
+}
+
+fn face(side: WallSide) -> PartRef {
+    PartRef::Kind(KindPart::from(WallPart::Face { side }))
 }
 
 fn close(a: DVec2, b: DVec2) -> bool {
@@ -210,9 +214,11 @@ fn part_labels_number_from_one() {
     assert_eq!((label.key(), number(&label, "index")), ("model-part-skin", Some(1)));
 }
 
-/// SEL-008: a wall's parts are its start and end, nodes 0 and 1 of ring 0,
-/// and its one skin, whose outline is the free-standing wall's footprint:
-/// exterior face from start to end, then the interior face back.
+/// SEL-008, WAL-033: a wall's parts are its start and end, nodes 0 and 1
+/// of ring 0, its reference line between them, edge 0 of ring 0, its
+/// exterior and interior faces along the wall, and its one skin, whose
+/// outline is the free-standing wall's footprint: exterior face from start
+/// to end, then the interior face back.
 #[test]
 fn a_wall_reports_its_ends_and_its_skin() {
     let p = default_metric_project();
@@ -230,10 +236,44 @@ fn a_wall_reports_its_ends_and_its_skin() {
         }]
     );
     let kind = element.kind;
-    assert_eq!(kind.part_refs(), [node(0, 0), node(0, 1), skin(0)]);
+    let (exterior, interior) = (face(WallSide::Exterior), face(WallSide::Interior));
+    assert_eq!(
+        kind.part_refs(),
+        [node(0, 0), node(0, 1), edge(0, 0), exterior, interior, skin(0)]
+    );
     assert_eq!(kind.part_anchor(&node(0, 0)), Some(DVec2::new(1.0, 2.0)));
     assert_eq!(kind.part_anchor(&node(0, 1)), Some(DVec2::new(5.0, 2.0)));
     assert_eq!(kind.part_outline(&node(0, 1)), Some(vec![DVec2::new(5.0, 2.0)]));
+    assert_eq!(
+        kind.part_outline(&edge(0, 0)),
+        Some(vec![DVec2::new(1.0, 2.0), DVec2::new(5.0, 2.0)])
+    );
+    assert_eq!(kind.part_anchor(&edge(0, 0)), Some(DVec2::new(3.0, 2.0)));
+    // The faces run along the wall like the reference line, the exterior
+    // one on its right.
+    let exterior_line = kind.part_outline(&exterior).unwrap();
+    assert!(
+        all_close(&exterior_line, &[DVec2::new(1.0, 1.85), DVec2::new(5.0, 1.85)]),
+        "{exterior_line:?}"
+    );
+    let interior_line = kind.part_outline(&interior).unwrap();
+    assert!(
+        all_close(&interior_line, &[DVec2::new(1.0, 2.15), DVec2::new(5.0, 2.15)]),
+        "{interior_line:?}"
+    );
+    assert!(close(kind.part_anchor(&interior).unwrap(), DVec2::new(3.0, 2.15)));
+    let labels: Vec<&str> = [edge(0, 0), exterior, interior]
+        .iter()
+        .map(|part| kind.part_label(part).unwrap().key())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "model-part-reference-line",
+            "model-part-exterior-face",
+            "model-part-interior-face"
+        ]
+    );
     // The exterior face is on the right of the reference line, here below it.
     let footprint = [
         DVec2::new(1.0, 1.85),
@@ -276,7 +316,10 @@ fn validate_part_rejects_out_of_range_and_foreign_parts() {
                 dummy_skin,
             ],
         ),
-        (&w, vec![node(0, 2), node(1, 0), edge(0, 0), skin(1), dummy_skin]),
+        (
+            &w,
+            vec![node(0, 2), node(1, 0), edge(0, 1), edge(1, 0), skin(1), dummy_skin],
+        ),
         (&dummy, vec![node(0, 0), edge(0, 0), skin(0)]),
     ];
     for (kind, parts) in rejected {

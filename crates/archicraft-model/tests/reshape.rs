@@ -482,8 +482,8 @@ fn curve_edge_is_refused_and_straighten_changes_nothing() {
 }
 
 /// EDT-008: an operation the part does not take (a node operation on an
-/// edge, an edge operation on a ring) and a kind without reshaping (a
-/// wall, whose ends wait for the wall operations) are refused.
+/// edge, an edge operation on a ring, deleting a wall's end) and a kind
+/// without reshaping (a text) are refused.
 #[test]
 fn operations_a_part_or_kind_does_not_take_are_refused() {
     let (mut project, floor) = shell();
@@ -496,10 +496,19 @@ fn operations_a_part_or_kind_does_not_take_are_refused() {
         assert_eq!(reason(error).key(), "model-error-reshape-part", "{part:?} {op:?}");
     }
 
+    // A wall takes node moves on its ends (WAL-033, NFR-USE-002), but not
+    // the other node operations.
     let mut history = History::default();
     let w = wall(&project, (0.0, -3.0), (5.0, -3.0));
     let id = w.id;
     history.execute(&mut project, Command::AddElements(vec![w])).unwrap();
+    let error = refused(&mut project, reshape(id, node(OUTER, 0), ReshapeOp::DeleteNode));
+    assert_eq!(reason(error).key(), "model-error-reshape-part");
+
+    // A kind without node and edge editing refuses, naming the kind.
+    let text = project.new_text(project.storeys.ground(), p(0.0, -5.0), "A", 0);
+    let id = text.id;
+    history.execute(&mut project, Command::AddElements(vec![text])).unwrap();
     let error = refused(
         &mut project,
         reshape(id, node(OUTER, 0), ReshapeOp::MoveNode { to: p(0.0, -4.0) }),
@@ -507,7 +516,7 @@ fn operations_a_part_or_kind_does_not_take_are_refused() {
     let message = reason(error);
     assert_eq!(message.key(), "model-error-reshape-unsupported");
     assert!(
-        matches!(message.arg("kind"), Some(Arg::Nested(kind)) if kind.key() == "model-kind-wall"),
+        matches!(message.arg("kind"), Some(Arg::Nested(kind)) if kind.key() == "model-kind-text"),
         "{message:?}"
     );
 }

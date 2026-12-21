@@ -21,7 +21,7 @@ use archicraft_model::units::{
 };
 use archicraft_model::{
     AnchorPos, ElementKind, IfcClass, KindTag, Message, ParametricShape, PartRef, Position, PredefinedType,
-    ProfileDimension, ReferenceLine, RepairThresholds, SlabReference, StructuralFunction,
+    ProfileDimension, ReferenceLine, RepairThresholds, SlabReference, StructuralFunction, WallSide,
 };
 use catalogue_check::{assert_catalogue_matches, variables_of_pattern};
 use fluent_syntax::ast::Entry;
@@ -105,8 +105,10 @@ fn representatives() -> Vec<Message> {
     messages
 }
 
-/// The labels of the reshape operations (EDT-008, EDT-010), one per
-/// operation, and the refusal of a kind without node and edge editing.
+/// The labels of the reshape operations (EDT-008, EDT-010, WAL-033), one
+/// per operation, the refusal of a kind without node and edge editing, and
+/// the wall's own refusals: a face that carries the reference line, and a
+/// joined wall that would turn around to follow an offset.
 fn reshape_representatives() -> Vec<Message> {
     let at = DVec2::ONE;
     let mut messages: Vec<Message> = [
@@ -122,21 +124,30 @@ fn reshape_representatives() -> Vec<Message> {
         ReshapeOp::Chamfer { distance: 0.5 },
         ReshapeOp::CurveEdge { through: at },
         ReshapeOp::Straighten,
+        ReshapeOp::MoveFace { offset: 0.5 },
+        ReshapeOp::OffsetWall {
+            distance: 0.5,
+            keep_joined: true,
+        },
     ]
     .iter()
     .map(|op| Message::new(op.label_key()))
     .collect();
     let project = default_metric_project();
-    let mut wall = project
-        .new_wall(project.storeys.ground(), DVec2::ZERO, DVec2::X, 0)
-        .kind;
+    let mut text = project.new_text(project.storeys.ground(), DVec2::ZERO, "A", 0).kind;
     let start = PartRef::Node { ring: 0, index: 0 };
     messages.push(
-        wall.reshape(&[start], &ReshapeOp::DeleteNode)
+        text.reshape(&[start], &ReshapeOp::DeleteNode)
             .unwrap_err()
             .message()
             .clone(),
     );
+    let wall = project.new_wall(project.storeys.ground(), DVec2::ZERO, DVec2::X, 0);
+    let exterior = wall.as_wall().unwrap().with_face_at(WallSide::Exterior, -0.5);
+    messages.push(exterior.unwrap_err());
+    // The reshape command wraps it in model-error-element-invalid, which
+    // the error representatives cover.
+    messages.push(Message::new("model-error-joined-wall-reversed"));
     messages
 }
 
@@ -572,6 +583,22 @@ fn model_errors_render_in_english_with_project_units() {
         .text("class", "IfcSlab");
     assert_eq!(render(&predefined), "Pad footing is not a predefined type of IfcSlab.");
     assert_eq!(render(&Message::new("model-error-no-change")), "Nothing to change.");
+    // WAL-033, WAL-004: the face on the reference line points to the offset,
+    // and a joined wall that cannot follow is named.
+    let face = Message::new("model-error-element-invalid")
+        .text("name", "W-002")
+        .nested("reason", Message::new("model-error-face-on-reference-line"));
+    assert_eq!(
+        render(&face),
+        "W-002: This face carries the reference line; use Offset wall."
+    );
+    let reversed = Message::new("model-error-element-invalid")
+        .text("name", "W-003")
+        .nested("reason", Message::new("model-error-joined-wall-reversed"));
+    assert_eq!(
+        render(&reversed),
+        "W-003: It would have to turn around to stay joined to the offset wall."
+    );
     // EDT-018: a self-intersecting outline says where it crosses itself,
     // in the project units.
     let near = Message::new("model-error-polygon-self-intersection-near")

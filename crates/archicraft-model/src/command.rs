@@ -36,6 +36,7 @@ use crate::tolerance::{MODEL_TOLERANCE, near_zero};
 use crate::transfer::{SettingsSource, transfer_settings};
 use crate::transform::{Transform, TransformContext, TransformError, TransformNote};
 use crate::validate::{self, MAX_DECIMALS, Repair};
+use crate::wall_join;
 
 /// What happens to the elements of a storey that is deleted (STR-004).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1024,7 +1025,10 @@ fn plan_transform_elements(
 /// [`ElementKind::reshape`](crate::kinds::ElementKind::reshape), each
 /// addressed in the element as it was before the command, and the results
 /// validated and repaired by [`plan_update_elements`] into
-/// [`Edit::ReplaceElement`]s, so undo and redo come for free.
+/// [`Edit::ReplaceElement`]s, so undo and redo come for free. An
+/// [`ReshapeOp::OffsetWall`] with `keep_joined` first moves the joined walls
+/// with the offset ones ([`wall_join::follow_offset`], WAL-033), so they
+/// change in the same step and their locks count too.
 ///
 /// The user interface may hold indices from before an edit, so a ring,
 /// node or edge that no longer exists is [`CommandError::NotFound`] naming
@@ -1043,9 +1047,8 @@ fn plan_reshape(
         grouped.entry(target.element).or_default().push(k);
     }
     let mut reshaped: IndexMap<ElementId, Element> = IndexMap::new();
-    // The follow-up part of each target with its points after the
-    // element's operations.
-    let mut follow_ups: Vec<Option<(PartRef, Vec<DVec2>)>> = vec![None; targets.len()];
+    // The part to select after the operation for each target.
+    let mut parts_after: Vec<Option<PartRef>> = vec![None; targets.len()];
     for (&id, indices) in &grouped {
         let old = find_element(project, id)?;
         if let Some(reason) = project.edit_lock_reason(old) {
@@ -1053,21 +1056,34 @@ fn plan_reshape(
         }
         let mut element = old.clone();
         let parts: Vec<PartRef> = indices.iter().map(|&k| targets[k].part).collect();
-        let parts_after = match element.kind.reshape(&parts, op) {
-            Ok(parts_after) => parts_after,
+        let after = match element.kind.reshape(&parts, op) {
+            Ok(after) => after,
             Err(ReshapeError::NotFound(message)) => return Err(CommandError::NotFound(message)),
             Err(ReshapeError::Invalid(reason) | ReshapeError::Unsupported(reason)) => {
                 return Err(element_invalid(&element, reason));
             }
         };
-        for (&k, part) in indices.iter().zip(parts_after) {
-            follow_ups[k] = part.and_then(|part| element.kind.part_outline(&part).map(|points| (part, points)));
+        for (&k, part) in indices.iter().zip(after) {
+            parts_after[k] = part;
         }
         reshaped.insert(id, element);
     }
     if reshaped.is_empty() {
         return Err(CommandError::NoChange);
     }
+    if let ReshapeOp::OffsetWall { keep_joined: true, .. } = op {
+        wall_join::follow_offset(project, &mut reshaped, notes)?;
+    }
+    // The follow-up part of each target with its points after the
+    // element's operations.
+    let follow_ups: Vec<Option<(PartRef, Vec<DVec2>)>> = targets
+        .iter()
+        .zip(parts_after)
+        .map(|(target, part)| {
+            let element = reshaped.get(&target.element)?;
+            part.and_then(|part| element.kind.part_outline(&part).map(|points| (part, points)))
+        })
+        .collect();
     let elements: Vec<Element> = reshaped.into_values().collect();
     let edits = plan_update_elements(project, &elements, notes)?;
     let tolerance = project.settings.repair.min_edge_length.max(MODEL_TOLERANCE);
@@ -1358,7 +1374,7 @@ fn plan_delete_profile(
 }
 
 /// The error for `element`, which `reason` makes invalid.
-fn element_invalid(element: &Element, reason: Message) -> CommandError {
+pub(crate) fn element_invalid(element: &Element, reason: Message) -> CommandError {
     CommandError::Invalid(
         Message::new("model-error-element-invalid")
             .text("name", &element.name)
@@ -1784,6 +1800,10 @@ pub enum CommandNote {
     ///
     /// [`Selection::retain_valid`]: crate::selection::Selection::retain_valid
     FollowUp(SelItem),
+    /// A wall joined to an offset wall did not follow it onto the offset
+    /// line, because it runs parallel to it, and was left as it was
+    /// ([`ReshapeOp::OffsetWall`] with `keep_joined`, WAL-033).
+    NotFollowed { element: ElementId },
 }
 
 /// One executed command with the edits needed to undo and redo it.

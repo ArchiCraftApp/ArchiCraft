@@ -38,8 +38,9 @@ use crate::validate::{MIN_EDGE_LENGTH, check_point, clean_ring, validate_ring};
 const BUFFER_MITRE_MIN_ANGLE: f64 = 0.01 * std::f64::consts::PI;
 
 /// An edit of a node, an edge or a ring of an outline (EDT-008, EDT-009,
-/// EDT-010), as a reshape command carries it. Serialisable for the command
-/// journal.
+/// EDT-010), or of a part a kind has beside them, such as a wall's face or
+/// reference line (WAL-033), as a reshape command carries it. Serialisable
+/// for the command journal.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ReshapeOp {
     /// Moves a node to `to` ([`Outline::move_node`]).
@@ -65,6 +66,17 @@ pub enum ReshapeOp {
     CurveEdge { through: DVec2 },
     /// Turns a curved edge back into a straight line.
     Straighten,
+    /// Moves a wall's face to `offset` from its reference line, measured
+    /// along the line's left-hand normal, towards the interior side, so the
+    /// exterior face usually lies at a negative offset (WAL-033). The
+    /// thickness follows and the reference line stays where it is
+    /// (WAL-004); outlines do not take it.
+    MoveFace { offset: f64 },
+    /// Moves a wall's reference line by `distance` along its left-hand
+    /// normal, towards the interior side (WAL-033). With `keep_joined`, the
+    /// walls joined to it at its ends or standing on it follow onto the new
+    /// line; outlines do not take it.
+    OffsetWall { distance: f64, keep_joined: bool },
 }
 
 impl ReshapeOp {
@@ -81,6 +93,8 @@ impl ReshapeOp {
             ReshapeOp::Chamfer { .. } => "model-label-chamfer",
             ReshapeOp::CurveEdge { .. } => "model-label-curve-edge",
             ReshapeOp::Straighten => "model-label-straighten-edge",
+            ReshapeOp::MoveFace { .. } => "model-label-move-face",
+            ReshapeOp::OffsetWall { .. } => "model-label-offset-wall",
         }
     }
 }
