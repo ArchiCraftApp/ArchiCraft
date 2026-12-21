@@ -59,7 +59,7 @@ pub const ALL_KEYS: &[&str] = &[
     "model-label-rename-group",
     "model-label-insert-relation",
     "model-label-remove-relation",
-    // Reshape labels (ReshapeOp::label_key; EDT-008, EDT-010).
+    // Reshape labels (ReshapeOp::label_key; EDT-008, EDT-010, EDT-015).
     "model-label-move-node",
     "model-label-insert-node",
     "model-label-delete-node",
@@ -71,6 +71,10 @@ pub const ALL_KEYS: &[&str] = &[
     "model-label-straighten-edge",
     "model-label-move-face",
     "model-label-offset-wall",
+    "model-label-union",
+    "model-label-difference",
+    "model-label-add-hole",
+    "model-label-delete-hole",
     // Element kinds (KindDescriptor::label_key and noun_key).
     "model-kind-wall",
     "model-kind-wall-noun",
@@ -268,6 +272,10 @@ pub const ALL_KEYS: &[&str] = &[
     "model-error-chamfer-length",
     "model-error-curve-edge",
     "model-error-reshape-part",
+    "model-error-union-disjoint",
+    "model-error-difference-split",
+    "model-error-difference-everything",
+    "model-error-boolean-no-change",
     "model-error-reshape-unsupported",
     // Wall edits (kinds/wall.rs, wall_join.rs; WAL-033, WAL-004).
     "model-error-face-on-reference-line",

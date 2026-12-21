@@ -291,10 +291,14 @@ impl Kind for Slab {
         self.outline.part_outline(part)
     }
 
-    /// Edits the outline and its holes node by node and edge by edge
-    /// through [`Outline::reshape_parts`] (EDT-008, EDT-009, EDT-010,
-    /// SLB-003, SLB-008).
+    /// Edits the outline and its holes node by node and edge by edge, adds
+    /// or subtracts drawn polygons and adds or deletes holes through
+    /// [`Outline::reshape_parts`] (EDT-008, EDT-009, EDT-010, EDT-015,
+    /// SLB-003, SLB-008). Refusals name the slab where they mention the
+    /// kind.
     fn reshape(&mut self, parts: &[PartRef], op: &ReshapeOp) -> Result<Vec<Option<PartRef>>, ReshapeError> {
-        self.outline.reshape_parts(parts, op)
+        self.outline
+            .reshape_parts(parts, op)
+            .map_err(|e| e.with_kind(KindTag::Slab))
     }
 }

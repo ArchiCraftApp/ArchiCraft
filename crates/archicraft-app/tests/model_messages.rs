@@ -105,10 +105,11 @@ fn representatives() -> Vec<Message> {
     messages
 }
 
-/// The labels of the reshape operations (EDT-008, EDT-010, WAL-033), one
-/// per operation, the refusal of a kind without node and edge editing, and
-/// the wall's own refusals: a face that carries the reference line, and a
-/// joined wall that would turn around to follow an offset.
+/// The labels of the reshape operations (EDT-008, EDT-010, EDT-015,
+/// WAL-033), one per operation, the refusal of a kind without node and edge
+/// editing, the wall's own refusals: a face that carries the reference line,
+/// and a joined wall that would turn around to follow an offset, and the
+/// polygon refusals that name the kind.
 fn reshape_representatives() -> Vec<Message> {
     let at = DVec2::ONE;
     let mut messages: Vec<Message> = [
@@ -129,6 +130,10 @@ fn reshape_representatives() -> Vec<Message> {
             distance: 0.5,
             keep_joined: true,
         },
+        ReshapeOp::Union { polygon: vec![at] },
+        ReshapeOp::Difference { polygon: vec![at] },
+        ReshapeOp::AddHole { polygon: vec![at] },
+        ReshapeOp::DeleteHole,
     ]
     .iter()
     .map(|op| Message::new(op.label_key()))
@@ -148,6 +153,10 @@ fn reshape_representatives() -> Vec<Message> {
     // The reshape command wraps it in model-error-element-invalid, which
     // the error representatives cover.
     messages.push(Message::new("model-error-joined-wall-reversed"));
+    messages.extend(
+        ["model-error-difference-split", "model-error-difference-everything"]
+            .map(|key| Message::new(key).kind("kind", KindTag::Slab)),
+    );
     messages
 }
 
@@ -270,6 +279,8 @@ fn error_representatives() -> Vec<Message> {
         "model-error-chamfer-length",
         "model-error-curve-edge",
         "model-error-reshape-part",
+        "model-error-union-disjoint",
+        "model-error-boolean-no-change",
         "model-error-element-not-found",
         "model-error-duplicate-element-id",
         "model-error-kind-change",
@@ -598,6 +609,21 @@ fn model_errors_render_in_english_with_project_units() {
     assert_eq!(
         render(&reversed),
         "W-003: It would have to turn around to stay joined to the offset wall."
+    );
+    // EDT-015: the refusals of union and difference, naming the kind where
+    // the slab must be split or deleted instead.
+    assert_eq!(
+        render(&Message::new("model-error-union-disjoint")),
+        "The polygon must overlap or touch the outline."
+    );
+    let slab = |key| render(&Message::new(key).kind("kind", KindTag::Slab));
+    assert_eq!(
+        slab("model-error-difference-split"),
+        "The polygon would split the slab into several parts. Use Split to divide it."
+    );
+    assert_eq!(
+        slab("model-error-difference-everything"),
+        "The polygon covers the whole slab. Delete the slab instead."
     );
     // EDT-018: a self-intersecting outline says where it crosses itself,
     // in the project units.
