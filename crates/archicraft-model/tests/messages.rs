@@ -48,6 +48,7 @@ const VARIANTS: &[&str] = &[
     "UpdateElements",
     "MoveElements",
     "Reshape",
+    "OffsetCopy",
     "InsertStorey",
     "DeleteStorey",
     "RenameStorey",
@@ -88,6 +89,7 @@ fn variant(command: &Command) -> &'static str {
         Command::UpdateElements(_) => "UpdateElements",
         Command::MoveElements { .. } => "MoveElements",
         Command::Reshape { .. } => "Reshape",
+        Command::OffsetCopy { .. } => "OffsetCopy",
         Command::InsertStorey { .. } => "InsertStorey",
         Command::DeleteStorey { .. } => "DeleteStorey",
         Command::RenameStorey { .. } => "RenameStorey",
@@ -243,6 +245,11 @@ fn one_of_each(p: &Project) -> Vec<Command> {
                 part: PartRef::Ring { ring: 0 },
             }],
             op: ReshapeOp::OffsetAll { distance: 0.1 },
+        },
+        Command::OffsetCopy {
+            sources: vec![w.id],
+            distance: 0.5,
+            new_ids: vec![ElementId::new()],
         },
     ]
 }

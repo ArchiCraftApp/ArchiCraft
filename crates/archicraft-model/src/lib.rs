@@ -34,6 +34,7 @@ pub mod transfer;
 pub mod transform;
 pub mod units;
 pub mod validate;
+pub mod wall_chain;
 mod wall_join;
 
 pub use changes::{ChangeLog, ElementStamp};

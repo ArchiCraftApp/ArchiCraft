@@ -20,9 +20,9 @@ use archicraft_model::transfer::SettingsSource;
 use archicraft_model::units::{LengthUnit, NumberFormat, format_angle, format_length, parse_length};
 use archicraft_model::validate::validate_element;
 use archicraft_model::{
-    Command, CommandError, Element, ElementKind, GroupId, History, IfcClass, KindTag, Layer, LayerId, MaterialId,
-    Message, ParametricShape, PartRef, PartTarget, Position, Profile, Project, ReferenceLine, Relation, Slab,
-    SlabReference, Storey, StoreyId, StructuralFunction, TopLink, ViewId, Wall,
+    Command, CommandError, Element, ElementId, ElementKind, GroupId, History, IfcClass, KindTag, Layer, LayerId,
+    MaterialId, Message, ParametricShape, PartRef, PartTarget, Position, Profile, Project, ReferenceLine, Relation,
+    Slab, SlabReference, Storey, StoreyId, StructuralFunction, TopLink, ViewId, Wall,
 };
 use common::{ground, wall};
 
@@ -707,10 +707,11 @@ fn variant(command: &Command) -> usize {
         Command::RenameView { .. } => 33,
         Command::DeleteView { .. } => 34,
         Command::Reshape { .. } => 35,
+        Command::OffsetCopy { .. } => 36,
     }
 }
 
-const VARIANTS: usize = 36;
+const VARIANTS: usize = 37;
 
 /// A recorded session that executes every command variant at least once.
 struct Session {
@@ -937,6 +938,15 @@ fn scripted_session() -> Session {
     run(
         &mut p,
         Command::InsertRelation(Relation::Junction { a: wid, b: partner_id }),
+    );
+    // EDT-010: a parallel copy of the wall.
+    run(
+        &mut p,
+        Command::OffsetCopy {
+            sources: vec![wid],
+            distance: 0.5,
+            new_ids: vec![ElementId::new()],
+        },
     );
     // VIEW-004: a camera saved, redefined and renamed, and one deleted.
     let camera = ViewCamera {

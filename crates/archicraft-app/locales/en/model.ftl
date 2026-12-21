@@ -73,6 +73,10 @@ model-label-union = Add polygon
 model-label-difference = Subtract polygon
 model-label-add-hole = Add hole
 model-label-delete-hole = Delete hole
+model-label-offset-copy = Offset copy of { $count ->
+        [one] { $count_text } element
+       *[other] { $count_text } elements
+    }
 
 ## Element kinds: the label (a name on its own, such as a heading) and the
 ## noun inside a sentence, with $count selecting the plural.
@@ -149,6 +153,8 @@ model-error-invalid-distance = Enter a valid distance.
 model-error-element-not-found = The element no longer exists.
 model-error-duplicate-element-id = An element with this ID already exists.
 model-error-element-invalid = { $name }: { $reason }
+model-error-offset-copy-ids = Every element to copy needs one new identity.
+model-error-offset-copy-unsupported = { $kind } elements do not support offset copy.
 model-error-kind-change = An element cannot change its kind.
 model-error-element-not-movable = { $name } cannot be moved.
 model-error-transform-unsupported = { $name }: { $reason }

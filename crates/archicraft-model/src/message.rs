@@ -75,6 +75,7 @@ pub const ALL_KEYS: &[&str] = &[
     "model-label-difference",
     "model-label-add-hole",
     "model-label-delete-hole",
+    "model-label-offset-copy",
     // Element kinds (KindDescriptor::label_key and noun_key).
     "model-kind-wall",
     "model-kind-wall-noun",
@@ -116,6 +117,8 @@ pub const ALL_KEYS: &[&str] = &[
     "model-error-element-not-found",
     "model-error-duplicate-element-id",
     "model-error-element-invalid",
+    "model-error-offset-copy-ids",
+    "model-error-offset-copy-unsupported",
     "model-error-kind-change",
     "model-error-element-not-movable",
     "model-error-transform-unsupported",

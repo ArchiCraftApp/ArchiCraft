@@ -212,11 +212,37 @@ struct Offset<E> {
     collapsed: bool,
 }
 
+/// The moved node between an edge with the unit direction `u0`, moved by
+/// `d0` along its outward normal, and the next edge, with `u1` moved by
+/// `d1`, at `point`: where their moved lines meet (a mitre), as the second
+/// value. Where the edges are parallel the lines do not meet: the second
+/// value is then the point beside `point` on the next edge's line, and the
+/// first the point beside it on the edge's own line, joined to it by a
+/// connecting edge across the difference of the distances, unless the two
+/// coincide.
+fn mitre(point: DVec2, (u0, d0): (DVec2, f64), (u1, d1): (DVec2, f64)) -> (Option<DVec2>, DVec2) {
+    // A point on the moved line of each edge at this node.
+    let a = point + d0 * outward(u0);
+    let b = point + d1 * outward(u1);
+    if is_parallel(u0, u1) {
+        ((!coincident(a, b)).then_some(a), b)
+    } else {
+        let t = (b - a).perp_dot(u1) / u0.perp_dot(u1);
+        (None, a + t * u0)
+    }
+}
+
+/// Whether a moved edge from `start` to `end` that is longer than
+/// [`MIN_EDGE_LENGTH`] runs against its old unit direction `u`: the mitre
+/// construction turned it inside out.
+fn turned_around(start: DVec2, end: DVec2, u: DVec2) -> bool {
+    let v = end - start;
+    v.length() >= MIN_EDGE_LENGTH && v.dot(u) < 0.0
+}
+
 /// Moves the supporting line of each edge `i` of `ring` by `distances[i]`
 /// along its outward normal and puts each node where the lines of its two
-/// edges meet (a mitre). Where the two edges of a node are parallel, the
-/// lines do not meet: the node becomes two, joined by a new edge across the
-/// difference of the distances, unless that is zero.
+/// edges meet ([`mitre`]).
 fn offset_vertices<E: EdgeData>(ring: &Ring<E>, distances: &[f64]) -> Offset<E> {
     let n = ring.len();
     let directions: Vec<DVec2> = (0..n).map(|i| direction(ring, i)).collect();
@@ -224,37 +250,125 @@ fn offset_vertices<E: EdgeData>(ring: &Ring<E>, distances: &[f64]) -> Offset<E> 
     let mut edges = Vec::with_capacity(n);
     for (j, vertex) in ring.vertices.iter().enumerate() {
         let before = (j + n - 1) % n;
-        let (u0, u1) = (directions[before], directions[j]);
-        // A point on the moved line of each edge at this node.
-        let a = vertex.point + distances[before] * outward(u0);
-        let b = vertex.point + distances[j] * outward(u1);
-        if is_parallel(u0, u1) {
-            if !coincident(a, b) {
-                vertices.push(Vertex::new(a));
-            }
-            vertices.push(Vertex {
-                point: b,
-                next: vertex.next.clone(),
-            });
-        } else {
-            let t = (b - a).perp_dot(u1) / u0.perp_dot(u1);
-            vertices.push(Vertex {
-                point: a + t * u0,
-                next: vertex.next.clone(),
-            });
+        let (step, point) = mitre(
+            vertex.point,
+            (directions[before], distances[before]),
+            (directions[j], distances[j]),
+        );
+        if let Some(step) = step {
+            vertices.push(Vertex::new(step));
         }
+        vertices.push(Vertex {
+            point,
+            next: vertex.next.clone(),
+        });
         edges.push(vertices.len() - 1);
     }
     let m = vertices.len();
-    let collapsed = edges.iter().zip(&directions).any(|(&k, &u)| {
-        let v = vertices[(k + 1) % m].point - vertices[k].point;
-        v.length() >= MIN_EDGE_LENGTH && v.dot(u) < 0.0
-    });
+    let collapsed = edges
+        .iter()
+        .zip(&directions)
+        .any(|(&k, &u)| turned_around(vertices[k].point, vertices[(k + 1) % m].point, u));
     Offset {
         vertices,
         edges,
         collapsed,
     }
+}
+
+/// A polyline whose segments [`offset_polyline`] moved along their normals.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PolylineOffset {
+    /// The nodes of the moved polyline, a connecting node included where
+    /// two parallel segments moved by different distances.
+    pub points: Vec<DVec2>,
+    /// The index in `points` of the start of each old segment, in order;
+    /// the segment ends at the next point, the first one after the last
+    /// for a closed polyline.
+    pub segments: Vec<usize>,
+    /// Whether the polyline is closed, its last point joined to its first.
+    pub closed: bool,
+}
+
+impl PolylineOffset {
+    /// The start and end of moved segment `index`, `None` past the last.
+    /// Consecutive segments that meet share the very same point.
+    pub fn segment(&self, index: usize) -> Option<[DVec2; 2]> {
+        let start = *self.segments.get(index)?;
+        let end = (start + 1) % self.points.len();
+        Some([self.points[start], self.points[end]])
+    }
+}
+
+/// Moves each segment `i` of the polyline through `points` by
+/// `distances[i]` along its outward normal, to the right of its direction,
+/// as [`Outline::offset_ring`] moves the edges of a ring (EDT-010): each
+/// inner node goes where the moved lines of its two segments meet (a
+/// mitre), computed once, so the segments on either side share it
+/// bitwise; where they are parallel, a connecting segment joins them across
+/// the difference of their distances, unless that is zero. A closed
+/// polyline has a segment from its last point back to its first and gives
+/// exactly what [`Outline::offset_ring`] gives for the same ring; an open
+/// one moves its free ends straight out from their segments. Shared by the
+/// offset copies of wall chains (EDT-023) and of 2D polylines.
+///
+/// Refused when `distances` does not hold one distance per segment, with
+/// fewer than two points, for a distance that is not finite, and when a
+/// segment would run against its old direction: the distances are larger
+/// than the polyline allows.
+pub fn offset_polyline(points: &[DVec2], closed: bool, distances: &[f64]) -> Result<PolylineOffset, ReshapeError> {
+    let n = points.len();
+    let segment_count = if closed { n } else { n.saturating_sub(1) };
+    if n < 2 || distances.len() != segment_count {
+        return Err(edge_missing());
+    }
+    for &distance in distances {
+        check_distance(distance)?;
+    }
+    let directions: Vec<DVec2> = (0..segment_count)
+        .map(|i| (points[(i + 1) % n] - points[i]).normalize_or_zero())
+        .collect();
+    let mut moved = Vec::with_capacity(n);
+    let mut segments = Vec::with_capacity(segment_count);
+    for (j, &point) in points.iter().enumerate() {
+        let before = if closed {
+            Some((j + n - 1) % n)
+        } else {
+            j.checked_sub(1)
+        };
+        let after = (j < segment_count).then_some(j);
+        match (before, after) {
+            (Some(before), Some(after)) => {
+                let (step, node) = mitre(
+                    point,
+                    (directions[before], distances[before]),
+                    (directions[after], distances[after]),
+                );
+                moved.extend(step);
+                moved.push(node);
+            }
+            (None, Some(after)) => moved.push(point + distances[after] * outward(directions[after])),
+            (Some(before), None) => moved.push(point + distances[before] * outward(directions[before])),
+            (None, None) => {}
+        }
+        if after.is_some() {
+            segments.push(moved.len() - 1);
+        }
+    }
+    let offset = PolylineOffset {
+        points: moved,
+        segments,
+        closed,
+    };
+    let collapsed = directions.iter().enumerate().any(|(i, &u)| {
+        offset
+            .segment(i)
+            .is_some_and(|[start, end]| turned_around(start, end, u))
+    });
+    if collapsed {
+        return Err(collapses());
+    }
+    Ok(offset)
 }
 
 /// `ring` with every edge moved by `distance` along its outward normal,

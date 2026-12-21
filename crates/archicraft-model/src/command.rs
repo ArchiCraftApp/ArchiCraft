@@ -36,6 +36,7 @@ use crate::tolerance::{MODEL_TOLERANCE, near_zero};
 use crate::transfer::{SettingsSource, transfer_settings};
 use crate::transform::{Transform, TransformContext, TransformError, TransformNote};
 use crate::validate::{self, MAX_DECIMALS, Repair};
+use crate::wall_chain::wall_chains;
 use crate::wall_join;
 
 /// What happens to the elements of a storey that is deleted (STR-004).
@@ -72,6 +73,29 @@ pub enum Command {
     Reshape {
         targets: Vec<PartTarget>,
         op: ReshapeOp,
+    },
+    /// Adds a parallel copy of every source at `distance` to its left, a
+    /// negative distance to its right, as one undo step (EDT-010, EDT-023).
+    /// The walls among the sources are copied as the chains they form
+    /// ([`wall_chains`]), each to the left of its chain's direction and
+    /// joined end to end as its source chain is; every other source through
+    /// its kind's [`Kind::offset_copy`](crate::kinds::Kind::offset_copy),
+    /// which refuses the whole command for a kind without one as
+    /// [`CommandError::Unsupported`]. The copy of `sources[i]` gets the
+    /// identity `new_ids[i]`, supplied by the caller as
+    /// [`Command::AddElements`] carries its elements, so that redo and
+    /// replay give the same identities, and the next automatic name of its
+    /// kind (ELM-019), in the order of the sources. It keeps its source's
+    /// envelope, but is unlocked and in no group, as a new element is
+    /// (ELM-013, ELM-015). A source listed twice is copied once, with the
+    /// identity of its first place. The copies are validated and repaired
+    /// as by [`Command::AddElements`].
+    ///
+    /// [`wall_chains`]: crate::wall_chain::wall_chains
+    OffsetCopy {
+        sources: Vec<ElementId>,
+        distance: f64,
+        new_ids: Vec<ElementId>,
     },
     InsertStorey {
         reference: StoreyId,
@@ -218,6 +242,11 @@ pub enum CommandError {
     /// The command refers to an object that does not exist.
     #[error("{0}")]
     NotFound(Message),
+    /// The command does not apply to an element of this kind, such as an
+    /// offset copy of a slab (EDT-010); the message names the element and
+    /// its kind.
+    #[error("{0}")]
+    Unsupported(Message),
     /// The command changes nothing.
     #[error("model-error-no-change")]
     NoChange,
@@ -228,7 +257,10 @@ impl CommandError {
     /// `model-error-no-change`.
     pub fn message(&self) -> Message {
         match self {
-            CommandError::Invalid(m) | CommandError::Locked(m) | CommandError::NotFound(m) => m.clone(),
+            CommandError::Invalid(m)
+            | CommandError::Locked(m)
+            | CommandError::NotFound(m)
+            | CommandError::Unsupported(m) => m.clone(),
             CommandError::NoChange => Message::new("model-error-no-change"),
         }
     }
@@ -254,6 +286,10 @@ impl Command {
             Command::UpdateElements(e) => elements("model-label-edit-elements", e.len()),
             Command::MoveElements { ids, .. } => elements("model-label-move-elements", ids.len()),
             Command::Reshape { op, .. } => Message::new(op.label_key()),
+            Command::OffsetCopy { sources, .. } => {
+                let distinct: HashSet<ElementId> = sources.iter().copied().collect();
+                elements("model-label-offset-copy", distinct.len())
+            }
             Command::InsertStorey { .. } => Message::new("model-label-insert-storey"),
             Command::DeleteStorey { .. } => Message::new("model-label-delete-storey"),
             Command::RenameStorey { .. } => Message::new("model-label-rename-storey"),
@@ -315,6 +351,11 @@ impl Command {
                 plan_transform_elements(project, ids, &Transform::plan_move(*delta), notes)
             }
             Command::Reshape { targets, op } => plan_reshape(project, targets, op, notes),
+            Command::OffsetCopy {
+                sources,
+                distance,
+                new_ids,
+            } => plan_offset_copy(project, sources, *distance, new_ids, notes),
             Command::InsertStorey {
                 reference,
                 above,
@@ -1131,6 +1172,96 @@ fn retarget(kind: &ElementKind, part: PartRef, points: &[DVec2], tolerance: f64)
         .find(lies_there)
 }
 
+/// Plans [`Command::OffsetCopy`] (EDT-010, EDT-023): checks the distance
+/// and the identities, computes every copy before any edit, the walls as
+/// chains ([`WallChain::offset_copies`]) and every other source through
+/// [`ElementKind::offset_copy`], names the copies from the counters in the
+/// order of the sources (ELM-019) and adds them through
+/// [`plan_add_elements`], which validates and repairs them and refuses an
+/// identity that is taken. Copying edits no source, so locks do not refuse
+/// it (ELM-013).
+///
+/// [`WallChain::offset_copies`]: crate::wall_chain::WallChain::offset_copies
+fn plan_offset_copy(
+    project: &Project,
+    sources: &[ElementId],
+    distance: f64,
+    new_ids: &[ElementId],
+    notes: &mut Vec<CommandNote>,
+) -> Result<Vec<Edit>, CommandError> {
+    if !distance.is_finite() || distance.abs() < MODEL_TOLERANCE {
+        return Err(invalid("model-error-invalid-distance"));
+    }
+    if new_ids.len() != sources.len() {
+        return Err(invalid("model-error-offset-copy-ids"));
+    }
+    // Each source once, with the identity of its first place.
+    let mut copies_of: IndexMap<ElementId, ElementId> = IndexMap::new();
+    for (&source, &id) in sources.iter().zip(new_ids) {
+        copies_of.entry(source).or_insert(id);
+    }
+    if copies_of.is_empty() {
+        return Err(CommandError::NoChange);
+    }
+    for &source in copies_of.keys() {
+        find_element(project, source)?;
+    }
+    let ordered: Vec<ElementId> = copies_of.keys().copied().collect();
+    let mut walls: HashMap<ElementId, ElementKind> = HashMap::new();
+    for chain in wall_chains(project, &ordered) {
+        let copies = chain.offset_copies(project, distance).map_err(|error| {
+            let first = chain.walls.first().and_then(|w| project.element(w.id));
+            match first {
+                Some(element) => offset_copy_error(element, error),
+                None => CommandError::NotFound(error.message().clone()),
+            }
+        })?;
+        walls.extend(
+            chain
+                .walls
+                .iter()
+                .zip(copies)
+                .map(|(link, copy)| (link.id, copy.into())),
+        );
+    }
+    let mut created: HashMap<KindTag, u32> = HashMap::new();
+    let mut copies = Vec::with_capacity(copies_of.len());
+    for (&source, &id) in &copies_of {
+        let element = find_element(project, source)?;
+        let kind = match walls.remove(&source) {
+            Some(kind) => kind,
+            None => element
+                .kind
+                .offset_copy(distance)
+                .map_err(|error| offset_copy_error(element, error))?,
+        };
+        let nth = created.entry(element.tag()).or_default();
+        let name = project.next_element_name(element.tag(), *nth);
+        *nth = nth.saturating_add(1);
+        copies.push(Element {
+            id,
+            name,
+            locked: false,
+            group: None,
+            kind,
+            ..element.clone()
+        });
+    }
+    plan_add_elements(project, &copies, notes)
+}
+
+/// The command error for an offset copy of `element` that its kind or its
+/// chain refused: [`CommandError::Unsupported`] for a kind without offset
+/// copies, naming the element and the kind, otherwise as
+/// [`plan_reshape`] reports a refused reshape.
+fn offset_copy_error(element: &Element, error: ReshapeError) -> CommandError {
+    match error {
+        ReshapeError::NotFound(message) => CommandError::NotFound(message),
+        ReshapeError::Invalid(reason) => element_invalid(element, reason),
+        ReshapeError::Unsupported(reason) => CommandError::Unsupported(element_message(element, reason)),
+    }
+}
+
 /// Keeps an element's absolute position while it moves to `target` storey
 /// whose elevation will be `target_elevation`; storey-linked values become
 /// fixed (STR-004).
@@ -1375,11 +1506,14 @@ fn plan_delete_profile(
 
 /// The error for `element`, which `reason` makes invalid.
 pub(crate) fn element_invalid(element: &Element, reason: Message) -> CommandError {
-    CommandError::Invalid(
-        Message::new("model-error-element-invalid")
-            .text("name", &element.name)
-            .nested("reason", reason),
-    )
+    CommandError::Invalid(element_message(element, reason))
+}
+
+/// `reason`, prefixed with the name of `element`.
+fn element_message(element: &Element, reason: Message) -> Message {
+    Message::new("model-error-element-invalid")
+        .text("name", &element.name)
+        .nested("reason", reason)
 }
 
 /// Checks every slot as the prototype element it makes on the ground

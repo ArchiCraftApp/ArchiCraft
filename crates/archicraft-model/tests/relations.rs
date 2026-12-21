@@ -64,6 +64,7 @@ fn rejection(result: Result<(), CommandError>) -> (&'static str, Message) {
         Err(e @ CommandError::Invalid(_)) => ("Invalid", e.message()),
         Err(e @ CommandError::Locked(_)) => ("Locked", e.message()),
         Err(e @ CommandError::NotFound(_)) => ("NotFound", e.message()),
+        Err(e @ CommandError::Unsupported(_)) => ("Unsupported", e.message()),
         Err(e @ CommandError::NoChange) => ("NoChange", e.message()),
         Ok(()) => panic!("the command was accepted"),
     }
